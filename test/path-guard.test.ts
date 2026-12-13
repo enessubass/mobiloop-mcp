@@ -4,6 +4,8 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
+  assertNotForbidden,
+  matchesGlob,
   resolveWorkspacePath,
   resolveWorkspacePathAllowArtifacts
 } from "../src/utils/path-guard.js";
@@ -109,3 +111,82 @@ test("resolveWorkspacePathAllowArtifacts permits only the workspace or artifact 
     /escapes workspaceRoot and artifactsDir/
   );
 });
+
+test("matchesGlob and assertNotForbidden support case-insensitive matching for forbidden paths", () => {
+  assert.equal(matchesGlob(".ENV", ".env", true), true);
+  assert.equal(matchesGlob("android/Google-Services.JSON", "**/google-services.json", true), true);
+  assert.equal(matchesGlob(".ENV", ".env", false), false);
+
+  assert.throws(
+    () => assertNotForbidden(config, path.resolve("/tmp/mobile-app/.ENV"), true),
+    /forbiddenPathGlobs/
+  );
+  if (process.platform === "darwin" || process.platform === "win32") {
+    assert.throws(() => resolveWorkspacePath(config, ".ENV"), /forbiddenPathGlobs/);
+    assert.throws(() => resolveWorkspacePath(config, "My-Secret.txt"), /forbiddenPathGlobs/);
+  }
+});
+
+test("resolveWorkspacePathAllowArtifacts enforces forbiddenPathGlobs outside artifactsDir while allowing artifacts", async (t) => {
+  const workspace = await fs.mkdtemp(path.join(os.tmpdir(), "mobiloop-allow-artifacts-"));
+  t.after(() => fs.rm(workspace, { recursive: true, force: true }));
+  const artifacts = path.join(workspace, ".mobiloop");
+  await fs.mkdir(path.join(artifacts, "security"), { recursive: true });
+  await fs.writeFile(path.join(workspace, ".env"), "SECRET=1\n", "utf8");
+  await fs.writeFile(path.join(artifacts, "security", "secret-scan.json"), "{}\n", "utf8");
+
+  const isolatedConfig = { ...config, workspaceRoot: workspace, artifactsDir: artifacts };
+
+  assert.equal(
+    resolveWorkspacePathAllowArtifacts(
+      isolatedConfig,
+      path.join(artifacts, "security", "secret-scan.json")
+    ),
+    path.join(artifacts, "security", "secret-scan.json")
+  );
+  assert.throws(
+    () => resolveWorkspacePathAllowArtifacts(isolatedConfig, ".env"),
+    /forbiddenPathGlobs/
+  );
+  assert.throws(
+    () => resolveWorkspacePathAllowArtifacts(isolatedConfig, "my-secret.txt"),
+    /forbiddenPathGlobs/
+  );
+});
+
+test(
+  "resolveWorkspacePath blocks dangling symlinks escaping workspaceRoot or targeting forbidden files",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), "mobiloop-dangling-link-"));
+    t.after(() => fs.rm(base, { recursive: true, force: true }));
+    const root = path.join(base, "workspace");
+    const outside = path.join(base, "outside");
+    await fs.mkdir(root);
+    await fs.mkdir(outside);
+
+    await fs.symlink(path.join(outside, "does-not-exist.txt"), path.join(root, "dangling-file"));
+    await fs.symlink(path.join(outside, "missing-dir"), path.join(root, "dangling-dir"));
+    await fs.symlink(path.join(root, ".env"), path.join(root, "dangling-env"));
+
+    const isolatedConfig = {
+      ...config,
+      workspaceRoot: root,
+      artifactsDir: path.join(root, ".mobiloop")
+    };
+
+    assert.throws(
+      () => resolveWorkspacePath(isolatedConfig, "dangling-file"),
+      /escapes workspaceRoot through a symbolic link/
+    );
+    assert.throws(
+      () => resolveWorkspacePath(isolatedConfig, "dangling-dir/nested/file.txt"),
+      /escapes workspaceRoot through a symbolic link/
+    );
+    assert.throws(
+      () => resolveWorkspacePathAllowArtifacts(isolatedConfig, "dangling-file"),
+      /escapes workspaceRoot and artifactsDir/
+    );
+    assert.throws(() => resolveWorkspacePath(isolatedConfig, "dangling-env"), /forbiddenPathGlobs/);
+  }
+);

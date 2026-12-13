@@ -9,7 +9,12 @@ import {
   optionalStringArray,
   requireString
 } from "../utils/validation.js";
-import { matchesGlob, resolveWorkspacePath, toWorkspaceRelative } from "../utils/path-guard.js";
+import {
+  isPathForbidden,
+  matchesGlob,
+  resolveWorkspacePath,
+  toWorkspaceRelative
+} from "../utils/path-guard.js";
 import {
   extractPatchPaths,
   requireAllowedBranch,
@@ -68,7 +73,7 @@ export function codeTools(): McpTool[] {
         for (const excludedGlob of ripgrepSecretExcludes(config.forbiddenPathGlobs)) {
           rgArgs.push("--glob", excludedGlob);
         }
-        rgArgs.push(query, config.workspaceRoot);
+        rgArgs.push("--", query, config.workspaceRoot);
         try {
           const result = await runCommand("rg", rgArgs, {
             cwd: config.workspaceRoot,
@@ -105,6 +110,7 @@ export function codeTools(): McpTool[] {
         await requireAllowedBranch(config);
         const args = asObject(input);
         const patch = requireString(args, "patch");
+        assertNoSymlinkPatch(patch);
         const touchedPaths = extractPatchPaths(patch);
         if (touchedPaths.length === 0) {
           throw new Error("Patch did not contain recognizable file paths");
@@ -256,6 +262,19 @@ export function codeTools(): McpTool[] {
   ];
 }
 
+function assertNoSymlinkPatch(patch: string): void {
+  const hasSymlinkEntry = patch
+    .split(/\r?\n/)
+    .some(
+      (line) =>
+        /^(?:new file mode|new mode)\s+120000\b/.test(line) ||
+        /^index\s+[0-9a-f]+\.\.[0-9a-f]+\s+120000\b/i.test(line)
+    );
+  if (hasSymlinkEntry) {
+    throw new Error("Patches creating or modifying symbolic links (mode 120000) are not allowed");
+  }
+}
+
 function ripgrepSecretExcludes(patterns: string[]): string[] {
   const excludes = new Set<string>();
   for (const pattern of patterns) {
@@ -302,10 +321,10 @@ async function nodeSearch(
       const relative = toWorkspaceRelative(config, filePath);
       if (entry.isDirectory()) {
         if ([".git", "node_modules", "dist", ".mobiloop"].includes(entry.name)) continue;
-        if (isForbidden(config.forbiddenPathGlobs, relative)) continue;
+        if (isPathForbidden(config, filePath)) continue;
         await visit(filePath);
       } else if (entry.isFile()) {
-        if (isForbidden(config.forbiddenPathGlobs, relative)) continue;
+        if (isPathForbidden(config, filePath)) continue;
         if (glob && !matchesGlob(relative, glob)) continue;
         await searchFile(filePath, relative);
       }
@@ -325,10 +344,4 @@ async function nodeSearch(
       }
     }
   }
-}
-
-function isForbidden(patterns: string[], relative: string): boolean {
-  return patterns.some(
-    (pattern) => matchesGlob(relative, pattern) || matchesGlob(path.basename(relative), pattern)
-  );
 }

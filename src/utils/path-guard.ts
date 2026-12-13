@@ -15,7 +15,11 @@ export function resolveWorkspacePathAllowArtifacts(config: ServerConfig, userPat
   const resolved = path.isAbsolute(userPath)
     ? path.resolve(userPath)
     : path.resolve(config.workspaceRoot, userPath);
-  if (isInsideRoot(config.workspaceRoot, resolved) || isInsideRoot(config.artifactsDir, resolved)) {
+  if (isInsideRoot(config.artifactsDir, resolved)) {
+    return resolved;
+  }
+  if (isInsideRoot(config.workspaceRoot, resolved)) {
+    assertNotForbidden(config, resolved);
     return resolved;
   }
   throw new Error(`Path escapes workspaceRoot and artifactsDir: ${resolved}`);
@@ -53,7 +57,30 @@ function isInsideRoot(root: string, resolvedPath: string): boolean {
   );
 }
 
-export function assertNotForbidden(config: ServerConfig, resolvedPath: string): void {
+export function isPathForbidden(
+  config: ServerConfig,
+  resolvedPath: string,
+  caseInsensitive = isCaseInsensitivePlatform()
+): boolean {
+  return findForbiddenMatch(config, resolvedPath, caseInsensitive) !== undefined;
+}
+
+export function assertNotForbidden(
+  config: ServerConfig,
+  resolvedPath: string,
+  caseInsensitive = isCaseInsensitivePlatform()
+): void {
+  const match = findForbiddenMatch(config, resolvedPath, caseInsensitive);
+  if (match) {
+    throw new Error(`Path is blocked by forbiddenPathGlobs (${match.pattern}): ${match.relative}`);
+  }
+}
+
+function findForbiddenMatch(
+  config: ServerConfig,
+  resolvedPath: string,
+  caseInsensitive: boolean
+): { pattern: string; relative: string } | undefined {
   const canonicalRoot = resolveExistingPath(config.workspaceRoot);
   const candidates = [
     toPosix(path.relative(config.workspaceRoot, resolvedPath)),
@@ -63,13 +90,14 @@ export function assertNotForbidden(config: ServerConfig, resolvedPath: string): 
     const basename = path.posix.basename(relative);
     for (const pattern of config.forbiddenPathGlobs) {
       if (
-        matchesGlob(relative, pattern) ||
-        (!pattern.includes("/") && matchesGlob(basename, pattern))
+        matchesGlob(relative, pattern, caseInsensitive) ||
+        (!pattern.includes("/") && matchesGlob(basename, pattern, caseInsensitive))
       ) {
-        throw new Error(`Path is blocked by forbiddenPathGlobs (${pattern}): ${relative}`);
+        return { pattern, relative };
       }
     }
   }
+  return undefined;
 }
 
 export function toWorkspaceRelative(config: ServerConfig, resolvedPath: string): string {
@@ -79,14 +107,14 @@ export function toWorkspaceRelative(config: ServerConfig, resolvedPath: string):
   );
 }
 
-export function matchesGlob(value: string, pattern: string): boolean {
+export function matchesGlob(value: string, pattern: string, caseInsensitive = false): boolean {
   const normalizedValue = toPosix(value);
   const normalizedPattern = toPosix(pattern);
-  const regex = globToRegex(normalizedPattern);
+  const regex = globToRegex(normalizedPattern, caseInsensitive);
   return regex.test(normalizedValue);
 }
 
-function globToRegex(pattern: string): RegExp {
+function globToRegex(pattern: string, caseInsensitive = false): RegExp {
   let source = "^";
   for (let index = 0; index < pattern.length; index += 1) {
     const char = pattern[index];
@@ -107,7 +135,7 @@ function globToRegex(pattern: string): RegExp {
     }
   }
   source += "$";
-  return new RegExp(source);
+  return new RegExp(source, caseInsensitive ? "i" : "");
 }
 
 function escapeRegex(char: string): string {
@@ -118,7 +146,16 @@ function toPosix(value: string): string {
   return value.split(path.sep).join("/");
 }
 
-function resolveExistingPath(candidate: string): string {
+function isCaseInsensitivePlatform(): boolean {
+  return process.platform === "darwin" || process.platform === "win32";
+}
+
+const MAX_SYMLINK_DEPTH = 40;
+
+function resolveExistingPath(candidate: string, depth = 0): string {
+  if (depth > MAX_SYMLINK_DEPTH) {
+    throw new Error(`Too many levels of symbolic links while resolving: ${candidate}`);
+  }
   let current = path.resolve(candidate);
   const missingSegments: string[] = [];
   while (true) {
@@ -126,10 +163,24 @@ function resolveExistingPath(candidate: string): string {
       return path.join(fs.realpathSync.native(current), ...missingSegments);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      const linkStat = safeLstat(current);
+      if (linkStat?.isSymbolicLink()) {
+        const rawTarget = fs.readlinkSync(current);
+        const resolvedTarget = path.resolve(path.dirname(current), rawTarget);
+        return resolveExistingPath(path.join(resolvedTarget, ...missingSegments), depth + 1);
+      }
       const parent = path.dirname(current);
       if (parent === current) return path.join(current, ...missingSegments);
       missingSegments.unshift(path.basename(current));
       current = parent;
     }
+  }
+}
+
+function safeLstat(target: string): fs.Stats | undefined {
+  try {
+    return fs.lstatSync(target);
+  } catch {
+    return undefined;
   }
 }

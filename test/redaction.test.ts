@@ -93,3 +93,38 @@ test("redactText preserves logcat timestamps while redacting labeled phone numbe
   assert.match(output, /05-11 08:40:48\.414/);
   assert.match(output, /phone: \[REDACTED_PHONE\]/);
 });
+
+test("redactText redacts modern API keys, GitHub/AWS tokens, PEM blocks, Basic auth, URL creds, and JWTs", () => {
+  const openaiProj = `sk-proj-${"AbCdEf0123456789_-".repeat(2)}`;
+  const anthropicKey = `sk-ant-${"api03_1234567890abcd".repeat(2)}`;
+  const githubOauth = `gho_${"a1b2c3d4e5f6g7h8i9j0k1l2"}`;
+  const awsTemp = `ASIA${"1234567890ABCDEF"}`;
+  const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV";
+  const pem = [
+    "-----BEGIN RSA PRIVATE KEY-----",
+    "MIIEpAIBAAKCAQEAtokenBodyLine1",
+    "MIIEpAIBAAKCAQEAtokenBodyLine2",
+    "-----END RSA PRIVATE KEY-----"
+  ].join("\n");
+  const input = [
+    openaiProj,
+    anthropicKey,
+    githubOauth,
+    awsTemp,
+    jwt,
+    "Authorization: Basic dXNlcjpzZWNyZXQ=",
+    "https://deploy-user:superpass@registry.example.com/pkg",
+    pem
+  ].join("\n");
+
+  const output = redactText(input);
+  assert.match(output, /\[REDACTED_OPENAI_KEY\]/);
+  assert.match(output, /\[REDACTED_ANTHROPIC_KEY\]/);
+  assert.match(output, /\[REDACTED_GITHUB_TOKEN\]/);
+  assert.match(output, /\[REDACTED_AWS_ACCESS_KEY\]/);
+  assert.match(output, /\[REDACTED_JWT\]/);
+  assert.match(output, /Authorization: Basic \[REDACTED_TOKEN\]/);
+  assert.match(output, /https:\/\/\[REDACTED_CREDENTIALS\]@registry\.example\.com\/pkg/);
+  assert.match(output, /\[REDACTED_PRIVATE_KEY\]/);
+  assert.doesNotMatch(output, /dXNlcjpzZWNyZXQ=|superpass|MIIEpAIBAAKCAQEAtokenBodyLine1/);
+});

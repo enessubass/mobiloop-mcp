@@ -19,7 +19,57 @@ test("runCommand keeps the tail of long command output", async () => {
   );
 
   assert.equal(result.stdout, "xxx-tail");
+  assert.equal(result.stdoutTruncated, true);
+  assert.equal(result.stderrTruncated, false);
 });
+
+test("runCommand reports truncation flags accurately when within limits or stderr overflows", async () => {
+  const config = await createTestConfig({ maxOutputBytes: 12 });
+  const within = await runCommand(process.execPath, ["-e", "process.stdout.write('ok')"], {
+    cwd: config.workspaceRoot,
+    config
+  });
+  assert.equal(within.stdoutTruncated, false);
+  assert.equal(within.stderrTruncated, false);
+
+  const stderrOverflow = await runCommand(
+    process.execPath,
+    ["-e", "process.stderr.write('a'.repeat(40))"],
+    {
+      cwd: config.workspaceRoot,
+      config
+    }
+  );
+  assert.equal(stderrOverflow.stdoutTruncated, false);
+  assert.equal(stderrOverflow.stderrTruncated, true);
+});
+
+test(
+  "runCommand timeout terminates the entire POSIX process group including child processes",
+  { skip: process.platform === "win32" },
+  async () => {
+    const config = await createTestConfig({ maxCommandMs: 400 });
+    const started = Date.now();
+    const result = await runCommand(
+      process.execPath,
+      [
+        "-e",
+        `const { spawn } = require("node:child_process");
+         spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "inherit" });
+         setInterval(() => {}, 1000);`
+      ],
+      {
+        cwd: config.workspaceRoot,
+        config,
+        timeoutMs: 300,
+        allowFailure: true
+      }
+    );
+    const elapsedMs = Date.now() - started;
+    assert.ok(elapsedMs < 5_000, `Expected process group cleanup promptly, took ${elapsedMs}ms`);
+    assert.ok(result.signal === "SIGTERM" || result.signal === "SIGKILL" || result.exitCode !== 0);
+  }
+);
 
 test("runCommand invokes npm without a shell on the current host", async () => {
   const config = await createTestConfig();

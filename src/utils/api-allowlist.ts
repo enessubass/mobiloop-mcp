@@ -1,7 +1,12 @@
 import { matchesGlob } from "./path-guard.js";
 
+const ALLOWED_PROTOCOLS = new Set(["http:", "https:"]);
+
 export function assertApiAllowed(urlText: string, allowlist: string[]): void {
   const url = new URL(urlText);
+  if (!ALLOWED_PROTOCOLS.has(url.protocol)) {
+    throw new Error(`API URL protocol is not allowed: ${url.protocol}`);
+  }
   if (allowlist.length === 0) return;
   const candidates = [
     `${url.protocol}//${url.hostname}`,

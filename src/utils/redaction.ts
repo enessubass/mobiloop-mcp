@@ -1,15 +1,31 @@
 import { ToolResponse } from "../types.js";
 
 const REDACTION_PATTERNS: Array<{ pattern: RegExp; replacement: string }> = [
+  {
+    pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+    replacement: "[REDACTED_PRIVATE_KEY]"
+  },
+  {
+    pattern: /(https?:\/\/)([^:\s/@]+):([^@\s/]+)@/gi,
+    replacement: "$1[REDACTED_CREDENTIALS]@"
+  },
+  {
+    pattern: /(Authorization:\s*)Basic\s+[A-Za-z0-9+/=]+/gi,
+    replacement: "$1Basic [REDACTED_TOKEN]"
+  },
   { pattern: /Bearer\s+[A-Za-z0-9._~+/=-]+/g, replacement: "Bearer [REDACTED_TOKEN]" },
   { pattern: /AIza[0-9A-Za-z_-]{35}/g, replacement: "[REDACTED_GOOGLE_API_KEY]" },
-  { pattern: /AKIA[0-9A-Z]{16}/g, replacement: "[REDACTED_AWS_ACCESS_KEY]" },
-  { pattern: /ghp_[A-Za-z0-9_]{20,}/g, replacement: "[REDACTED_GITHUB_TOKEN]" },
+  { pattern: /(?:AKIA|ASIA)[0-9A-Z]{16}/g, replacement: "[REDACTED_AWS_ACCESS_KEY]" },
+  { pattern: /gh[pousr]_[A-Za-z0-9_]{20,}/g, replacement: "[REDACTED_GITHUB_TOKEN]" },
   { pattern: /github_pat_[A-Za-z0-9_]{20,}/g, replacement: "[REDACTED_GITHUB_TOKEN]" },
-  { pattern: /sk-[A-Za-z0-9]{20,}/g, replacement: "[REDACTED_OPENAI_KEY]" },
+  { pattern: /sk-ant-[A-Za-z0-9_-]{20,}/g, replacement: "[REDACTED_ANTHROPIC_KEY]" },
+  {
+    pattern: /sk-(?:(?:proj|live|test)-)?[A-Za-z0-9_-]{20,}/g,
+    replacement: "[REDACTED_OPENAI_KEY]"
+  },
   { pattern: /xox[baprs]-[A-Za-z0-9-]{10,}/g, replacement: "[REDACTED_SLACK_TOKEN]" },
   {
-    pattern: /\b[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
+    pattern: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
     replacement: "[REDACTED_JWT]"
   },
   {

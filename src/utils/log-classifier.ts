@@ -27,6 +27,15 @@ export interface LogClassification {
   findings: LogFinding[];
 }
 
+const APP_CRASH_CATEGORIES = new Set([
+  "app_crash",
+  "anr",
+  "ios_crash",
+  "flutter_error",
+  "react_native_error",
+  "native_crash"
+]);
+
 const RULES: Array<{
   category: string;
   status: EvidenceStatus;
@@ -48,21 +57,53 @@ const RULES: Array<{
     severity: "error",
     summary: "Firebase Auth rejected credentials or test user state.",
     pattern:
-      /FirebaseAuth|INVALID_LOGIN_CREDENTIALS|ERROR_INVALID|ERROR_USER|wrong-password|user-not-found/i
+      /FirebaseAuth.*(?:error|exception|failed|reject|invalid|denied|expired|disabled|not[- ]found|wrong[- ]password|unauthenticated)|(?:INVALID_LOGIN_CREDENTIALS|ERROR_INVALID_CREDENTIAL|ERROR_INVALID_EMAIL|ERROR_USER_NOT_FOUND|ERROR_WRONG_PASSWORD|wrong-password|user-not-found|invalid-credential)/i
   },
   {
     category: "automation_instrumentation",
     status: "automation_error",
     severity: "error",
-    summary: "Appium/UiAutomator2 instrumentation failed independently of the app.",
-    pattern: /UiAutomator2|io\.appium|INSTRUMENTATION_|Instrumentation.*(died|failed)|uiautomator/i
+    summary: "Appium/UiAutomator2/WebDriverAgent instrumentation failed independently of the app.",
+    pattern:
+      /(?:UiAutomator2|io\.appium|uiautomator|WebDriverAgent).*(?:error|exception|failed|failure|died|crash|timeout|terminated|refused|unable)|(?:error|exception|failed|died|crash|timeout).*(?:UiAutomator2|io\.appium|uiautomator|WebDriverAgent)|INSTRUMENTATION_(?:FAILED|STATUS:\s*Error|RESULT:\s*shortMsg)|Instrumentation.*(?:died|failed|error)/i
   },
   {
     category: "anr",
     status: "app_bug",
     severity: "error",
     summary: "Application Not Responding detected.",
-    pattern: /ANR in /i
+    pattern: /ANR in |Input dispatching timed out/i
+  },
+  {
+    category: "ios_crash",
+    status: "app_bug",
+    severity: "error",
+    summary: "iOS application crash or watchdog termination detected.",
+    pattern:
+      /EXC_BAD_ACCESS|EXC_CRASH|Terminating app due to uncaught exception|NSInvalidArgumentException|Fatal error:|0x8badf00d|JetsamEvent|reason:\s*per-process-limit/i
+  },
+  {
+    category: "flutter_error",
+    status: "app_bug",
+    severity: "error",
+    summary: "Flutter/Dart runtime or widget error detected.",
+    pattern:
+      /EXCEPTION CAUGHT BY (?:WIDGETS|RENDERING|GESTURE|SERVICES|FOUNDATION)|FlutterError|RenderFlex overflowed|PlatformException|MissingPluginException|Null check operator used on a null value/i
+  },
+  {
+    category: "react_native_error",
+    status: "app_bug",
+    severity: "error",
+    summary: "React Native / Hermes / Metro error detected.",
+    pattern:
+      /ReactNativeJS.*(?:Error|Exception|Invariant Violation)|Unhandled JS Exception|Unable to load script|Could not connect to development server/i
+  },
+  {
+    category: "native_crash",
+    status: "app_bug",
+    severity: "error",
+    summary: "Native crash, JNI error, or OutOfMemoryError detected.",
+    pattern: /OutOfMemoryError|JNI DETECTED ERROR|Abort message:/i
   },
   {
     category: "app_crash",
@@ -77,7 +118,7 @@ const RULES: Array<{
     severity: "warning",
     summary: "Google Play Services or provider dependency appears missing or unhealthy.",
     pattern:
-      /Google Play services|GoogleApiAvailability|ProviderInstaller|DynamiteModule|GmsClient/i
+      /Google Play services.*(?:missing|out of date|unavailable|update|error|failed|incompatible)|GoogleApiAvailability.*(?:error|missing|unavailable|failed)|ProviderInstaller.*(?:failed|error|exception)|DynamiteModule.*(?:failed|not found|error)|GmsClient.*(?:failed|error|disconnected)/i
   },
   {
     category: "network",
@@ -85,7 +126,7 @@ const RULES: Array<{
     severity: "warning",
     summary: "Network or remote service connectivity problem detected.",
     pattern:
-      /UnknownHostException|SocketTimeoutException|SSLHandshakeException|ECONNREFUSED|timeout|Unable to resolve host/i
+      /UnknownHostException|SocketTimeoutException|SSLHandshakeException|ConnectException|ECONNREFUSED|ETIMEDOUT|Unable to resolve host|No route to host|NSURLErrorDomain/i
   },
   {
     category: "renderer",
@@ -116,9 +157,7 @@ export function classifyLogcat(logText: string): LogClassification {
 
   const trimmed = findings.slice(0, 100);
   // Classify the full log: verbose warnings must not hide a later fatal event.
-  const appCrashFindings = findings.filter((finding) =>
-    ["app_crash", "anr"].includes(finding.category)
-  );
+  const appCrashFindings = findings.filter((finding) => APP_CRASH_CATEGORIES.has(finding.category));
   const automationFindings = findings.filter((finding) => finding.status === "automation_error");
   const externalDependencyFindings = findings.filter((finding) =>
     [
@@ -129,10 +168,11 @@ export function classifyLogcat(logText: string): LogClassification {
     ].includes(finding.status)
   );
   const errorFindings = findings.filter((finding) => finding.severity === "error");
-  const status = highestStatus(errorFindings);
+  const effectiveFindings = errorFindings.length > 0 ? errorFindings : externalDependencyFindings;
+  const status = highestStatus(effectiveFindings);
   return {
     status,
-    likelyRootCause: likelyRootCause(status, errorFindings),
+    likelyRootCause: likelyRootCause(status, effectiveFindings),
     nextSuggestedAction: nextSuggestedAction(status),
     appCrashFindings: appCrashFindings.slice(0, 100),
     automationFindings: automationFindings.slice(0, 100),

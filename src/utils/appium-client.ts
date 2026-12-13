@@ -11,7 +11,10 @@ export type LocatorStrategy =
   | "text"
   | "class name"
   | "android uiautomator"
-  | "ios predicate string";
+  | "ios predicate string"
+  | "-ios class chain"
+  | "css selector"
+  | "-android viewtag";
 
 export interface Locator {
   strategy: LocatorStrategy;
@@ -39,7 +42,10 @@ export interface EvidenceArtifact {
 
 export interface AppiumRequestOptions {
   serverUrl: string;
+  timeoutMs?: number;
 }
+
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 
 export class AppiumClient {
   constructor(private readonly options: AppiumRequestOptions) {}
@@ -125,59 +131,54 @@ export class AppiumClient {
     matchMode: TextMatchMode = "auto"
   ): Promise<TextTapTarget> {
     const literal = xpathLiteral(text);
-    const exactAttrs = ["content-desc", "text", "label", "name", "hint"];
-    const containsAttrs = exactAttrs;
+    const attrs = ["content-desc", "text", "label", "name", "hint"];
+    const exactPredicate = attrs.map((attr) => `@${attr}=${literal}`).join(" or ");
+    const containsPredicate = attrs.map((attr) => `contains(@${attr}, ${literal})`).join(" or ");
     const candidates: Array<Omit<TextTapTarget, "elementId">> = [];
 
     if (matchMode !== "contains") {
-      for (const attr of exactAttrs) {
-        candidates.push({
-          matchType: `exact:${attr}:clickable`,
-          matchedAttribute: attr,
+      candidates.push(
+        {
+          matchType: "exact:clickable",
+          matchedAttribute: "any",
           matchedText: text,
           strategy: "xpath",
-          selector: `//*[@clickable='true' and @${attr}=${literal}]`
-        });
-      }
-      for (const attr of exactAttrs) {
-        candidates.push({
-          matchType: `exact:${attr}:clickable-ancestor`,
-          matchedAttribute: attr,
+          selector: `//*[@clickable='true' and (${exactPredicate})]`
+        },
+        {
+          matchType: "exact:clickable-ancestor",
+          matchedAttribute: "any",
           matchedText: text,
           strategy: "xpath",
-          selector: `//*[@clickable='true' and .//*[@${attr}=${literal}]]`
-        });
-      }
-      for (const attr of exactAttrs) {
-        candidates.push({
-          matchType: `exact:${attr}`,
-          matchedAttribute: attr,
+          selector: `//*[@clickable='true' and .//*[${exactPredicate}]]`
+        },
+        {
+          matchType: "exact",
+          matchedAttribute: "any",
           matchedText: text,
           strategy: "xpath",
-          selector: `//*[@${attr}=${literal}]`
-        });
-      }
+          selector: `//*[${exactPredicate}]`
+        }
+      );
     }
 
     if (matchMode !== "exact") {
-      for (const attr of containsAttrs) {
-        candidates.push({
-          matchType: `contains:${attr}:clickable`,
-          matchedAttribute: attr,
+      candidates.push(
+        {
+          matchType: "contains:clickable",
+          matchedAttribute: "any",
           matchedText: text,
           strategy: "xpath",
-          selector: `//*[@clickable='true' and contains(@${attr}, ${literal})]`
-        });
-      }
-      for (const attr of containsAttrs) {
-        candidates.push({
-          matchType: `contains:${attr}:clickable-ancestor`,
-          matchedAttribute: attr,
+          selector: `//*[@clickable='true' and (${containsPredicate})]`
+        },
+        {
+          matchType: "contains:clickable-ancestor",
+          matchedAttribute: "any",
           matchedText: text,
           strategy: "xpath",
-          selector: `//*[@clickable='true' and .//*[contains(@${attr}, ${literal})]]`
-        });
-      }
+          selector: `//*[@clickable='true' and .//*[${containsPredicate}]]`
+        }
+      );
     }
 
     for (const candidate of candidates) {
@@ -187,7 +188,10 @@ export class AppiumClient {
           value: candidate.selector
         });
         return { ...candidate, elementId };
-      } catch {
+      } catch (error) {
+        if (!isElementNotFoundError(error)) {
+          throw error;
+        }
         // Try the next, more permissive candidate.
       }
     }
@@ -313,25 +317,138 @@ export class AppiumClient {
     ]);
   }
 
+  async getWindowRect(
+    sessionId: string
+  ): Promise<{ x: number; y: number; width: number; height: number }> {
+    const value = await this.request("GET", `/session/${sessionId}/window/rect`);
+    if (!value || typeof value !== "object") {
+      throw new Error("Appium window rect response was invalid");
+    }
+    const rect = value as Record<string, unknown>;
+    const x = typeof rect.x === "number" && Number.isFinite(rect.x) ? rect.x : 0;
+    const y = typeof rect.y === "number" && Number.isFinite(rect.y) ? rect.y : 0;
+    const width = rect.width;
+    const height = rect.height;
+    if (
+      typeof width !== "number" ||
+      !Number.isFinite(width) ||
+      width <= 0 ||
+      typeof height !== "number" ||
+      !Number.isFinite(height) ||
+      height <= 0
+    ) {
+      throw new Error("Appium window rect response was missing valid width and height");
+    }
+    return { x, y, width, height };
+  }
+
+  async listContexts(sessionId: string): Promise<string[]> {
+    const value = await this.request("GET", `/session/${sessionId}/contexts`);
+    if (!Array.isArray(value)) {
+      throw new Error("Appium contexts response was not an array");
+    }
+    return value.filter((entry): entry is string => typeof entry === "string");
+  }
+
+  async switchContext(sessionId: string, name: string): Promise<void> {
+    await this.request("POST", `/session/${sessionId}/context`, { name });
+  }
+
+  async getAlertText(sessionId: string): Promise<string> {
+    const value = await this.request("GET", `/session/${sessionId}/alert/text`);
+    if (typeof value !== "string") {
+      throw new Error("Appium alert text response was not a string");
+    }
+    return value;
+  }
+
+  async acceptAlert(sessionId: string): Promise<void> {
+    await this.request("POST", `/session/${sessionId}/alert/accept`, {});
+  }
+
+  async dismissAlert(sessionId: string): Promise<void> {
+    await this.request("POST", `/session/${sessionId}/alert/dismiss`, {});
+  }
+
+  async longPress(sessionId: string, x: number, y: number, durationMs = 800): Promise<void> {
+    const duration = Math.max(0, Math.min(Math.round(durationMs), 30_000));
+    await this.pointerAction(sessionId, [
+      { type: "pointerMove", duration: 0, x, y },
+      { type: "pointerDown", button: 0 },
+      { type: "pause", duration },
+      { type: "pointerUp", button: 0 }
+    ]);
+  }
+
+  async startRecordingScreen(
+    sessionId: string,
+    options?: Record<string, unknown>
+  ): Promise<unknown> {
+    return this.request("POST", `/session/${sessionId}/appium/start_recording_screen`, {
+      options: options ?? {}
+    });
+  }
+
+  async stopRecordingScreen(sessionId: string, options?: Record<string, unknown>): Promise<string> {
+    const value = await this.request("POST", `/session/${sessionId}/appium/stop_recording_screen`, {
+      options: options ?? {}
+    });
+    if (typeof value !== "string") {
+      throw new Error("Appium stop_recording_screen response was not a base64 string");
+    }
+    return value;
+  }
+
+  async appLifecycle(
+    sessionId: string,
+    action: "activate" | "terminate" | "background" | "open_url",
+    params: { appId?: string; seconds?: number; url?: string; packageName?: string }
+  ): Promise<unknown> {
+    if (action === "activate") {
+      if (!params.appId) throw new Error("appId is required for activate action");
+      return this.executeScript(sessionId, "mobile: activateApp", [
+        { appId: params.appId, bundleId: params.appId }
+      ]);
+    }
+    if (action === "terminate") {
+      if (!params.appId) throw new Error("appId is required for terminate action");
+      return this.executeScript(sessionId, "mobile: terminateApp", [
+        { appId: params.appId, bundleId: params.appId }
+      ]);
+    }
+    if (action === "background") {
+      return this.request("POST", `/session/${sessionId}/appium/app/background`, {
+        seconds: params.seconds ?? 3
+      });
+    }
+    if (!params.url) throw new Error("url is required for open_url action");
+    if (params.packageName) {
+      return this.executeScript(sessionId, "mobile: deepLink", [
+        { url: params.url, package: params.packageName }
+      ]);
+    }
+    return this.request("POST", `/session/${sessionId}/url`, { url: params.url });
+  }
+
   async waitForVisible(
     sessionId: string,
     locator: Locator,
     timeoutMs: number
   ): Promise<{ found: boolean; elementId?: string }> {
     const started = Date.now();
-    let lastError: unknown;
-    while (Date.now() - started < timeoutMs) {
+    do {
       try {
         const found = await this.findElement(sessionId, locator);
         return { found: true, elementId: found };
       } catch (error) {
-        lastError = error;
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        if (!isElementNotFoundError(error)) {
+          throw error;
+        }
+        const remaining = timeoutMs - (Date.now() - started);
+        if (remaining <= 0) break;
+        await sleep(Math.min(500, remaining));
       }
-    }
-    if (lastError instanceof Error && !lastError.message.includes("no such element")) {
-      return { found: false };
-    }
+    } while (Date.now() - started < timeoutMs);
     return { found: false };
   }
 
@@ -382,14 +499,19 @@ export class AppiumClient {
     }
   }
 
-  async accessibilitySummary(sessionId: string): Promise<unknown> {
+  async accessibilitySummary(
+    sessionId: string,
+    options: { maxDepth?: number; includeBounds?: boolean } = {}
+  ): Promise<unknown> {
     const source = await this.pageSource(sessionId);
     const parsed = new XMLParser({
       ignoreAttributes: false,
       attributeNamePrefix: "",
       textNodeName: "#text"
     }).parse(source);
-    return summarizeXml(parsed);
+    const maxDepth = Math.max(1, Math.min(options.maxDepth ?? 12, 30));
+    const includeBounds = options.includeBounds ?? true;
+    return summarizeXml(parsed, 0, maxDepth, includeBounds);
   }
 
   private async pointerAction(
@@ -418,15 +540,44 @@ export class AppiumClient {
 
   private async request(method: string, route: string, body?: unknown): Promise<unknown> {
     const url = appiumUrl(this.options.serverUrl, route);
-    const response = await fetch(url, {
-      method,
-      headers: body === undefined ? undefined : { "content-type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body)
-    });
-    const text = await response.text();
-    const payload = text ? JSON.parse(text) : {};
+    const timeoutMs = this.options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let response: Response;
+    let text: string;
+    try {
+      response = await fetch(url, {
+        method,
+        headers: body === undefined ? undefined : { "content-type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: controller.signal
+      });
+      text = await response.text();
+    } catch (error) {
+      if (controller.signal.aborted) {
+        throw new Error(`Appium ${method} ${route} timed out after ${timeoutMs}ms`, {
+          cause: error
+        });
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
     if (!response.ok) {
-      throw new Error(`Appium ${method} ${route} failed (${response.status}): ${redactText(text)}`);
+      throw new Error(
+        `Appium ${method} ${route} failed (${response.status}): ${redactText(text.slice(0, 1000))}`
+      );
+    }
+    let payload: unknown = {};
+    if (text) {
+      try {
+        payload = JSON.parse(text);
+      } catch (error) {
+        throw new Error(
+          `Appium ${method} ${route} returned invalid JSON (${response.status}): ${redactText(text.slice(0, 500))}`,
+          { cause: error }
+        );
+      }
     }
     if (payload && typeof payload === "object" && "value" in payload) {
       const value = (payload as { value: unknown }).value;
@@ -465,16 +616,7 @@ function appiumUrl(serverUrl: string, route: string): string {
 function readSessionId(response: unknown): string {
   if (response && typeof response === "object" && "sessionId" in response) {
     const sessionId = (response as { sessionId: unknown }).sessionId;
-    if (typeof sessionId === "string") return sessionId;
-  }
-  if (
-    response &&
-    typeof response === "object" &&
-    "capabilities" in response &&
-    "sessionId" in response
-  ) {
-    const sessionId = (response as { sessionId: unknown }).sessionId;
-    if (typeof sessionId === "string") return sessionId;
+    if (typeof sessionId === "string" && sessionId.length > 0) return sessionId;
   }
   throw new Error("Could not read Appium sessionId");
 }
@@ -504,6 +646,15 @@ function locatorUsing(locator: Locator): { using: string; value: string } {
   }
   if (locator.strategy === "ios predicate string") {
     return { using: "-ios predicate string", value: locator.value };
+  }
+  if (locator.strategy === "-ios class chain") {
+    return { using: "-ios class chain", value: locator.value };
+  }
+  if (locator.strategy === "css selector") {
+    return { using: "css selector", value: locator.value };
+  }
+  if (locator.strategy === "-android viewtag") {
+    return { using: "-android viewtag", value: locator.value };
   }
   return { using: locator.strategy, value: locator.value };
 }
@@ -537,32 +688,54 @@ function isWebDriverError(value: unknown): value is { error: string; message: st
   );
 }
 
-function summarizeXml(node: unknown, depth = 0): unknown {
-  if (depth > 5) return "[truncated]";
+function isElementNotFoundError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const message = error.message;
+  if (
+    /invalid session id|session not created|no such session|session deleted|unknown command|unsupported operation|timed out/i.test(
+      message
+    )
+  ) {
+    return false;
+  }
+  return /no such element|stale element reference|NoSuchElementError|cannot be found/i.test(
+    message
+  );
+}
+
+function summarizeXml(node: unknown, depth = 0, maxDepth = 12, includeBounds = true): unknown {
+  if (depth > maxDepth) return "[truncated]";
   if (Array.isArray(node)) {
-    return node.slice(0, 50).map((entry) => summarizeXml(entry, depth));
+    return node.slice(0, 50).map((entry) => summarizeXml(entry, depth, maxDepth, includeBounds));
   }
   if (!node || typeof node !== "object") return node;
   const record = node as Record<string, unknown>;
   const summary: Record<string, unknown> = {};
-  for (const key of [
+  const keys = [
     "class",
+    "type",
     "resource-id",
     "content-desc",
     "text",
     "label",
     "name",
+    "value",
     "hint",
     "enabled",
     "visible",
-    "clickable"
-  ]) {
+    "accessible",
+    "clickable",
+    ...(includeBounds ? ["bounds", "rect", "x", "y", "width", "height"] : [])
+  ];
+  for (const key of keys) {
     if (record[key] !== undefined && record[key] !== "") summary[key] = record[key];
   }
   const childEntries = Object.entries(record)
     .filter(([key]) => !key.startsWith("@") && !["#text"].includes(key))
     .flatMap(([key, value]) =>
-      typeof value === "object" ? [{ [key]: summarizeXml(value, depth + 1) }] : []
+      typeof value === "object"
+        ? [{ [key]: summarizeXml(value, depth + 1, maxDepth, includeBounds) }]
+        : []
     );
   if (childEntries.length > 0) summary.children = childEntries.slice(0, 50);
   return summary;

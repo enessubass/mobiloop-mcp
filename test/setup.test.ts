@@ -1,24 +1,54 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test, { TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
 import { parse } from "smol-toml";
+import { suggestedFix } from "../src/doctor.js";
 import { setupProject } from "../src/setup.js";
+import { PACKAGE_VERSION } from "../src/version.js";
+import type { BootstrapResult } from "../src/bootstrap.js";
 
 async function workspace(t: TestContext) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "mobiloop-setup-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   return await fs.realpath(root);
 }
-for (const client of ["codex", "claude", "cursor", "vscode", "generic"] as const) {
+const EXPECTED_CLIENT_TARGETS = {
+  codex: { relative: ".codex/config.toml", key: "mcp_servers", skillBase: ".agents/skills" },
+  claude: { relative: ".mcp.json", key: "mcpServers", skillBase: ".claude/skills" },
+  cursor: { relative: ".cursor/mcp.json", key: "mcpServers", skillBase: ".agents/skills" },
+  vscode: { relative: ".vscode/mcp.json", key: "servers", skillBase: ".agents/skills" },
+  windsurf: { relative: ".windsurf/mcp.json", key: "mcpServers", skillBase: ".agents/skills" },
+  antigravity: {
+    relative: ".antigravity/mcp.json",
+    key: "mcpServers",
+    skillBase: ".agents/skills"
+  },
+  generic: { relative: ".mobiloop/mcp.json", key: "mcpServers", skillBase: ".agents/skills" }
+} as const;
+
+for (const client of [
+  "codex",
+  "claude",
+  "cursor",
+  "vscode",
+  "windsurf",
+  "antigravity",
+  "generic"
+] as const) {
   test(`setup installs ${client} project configuration and skill idempotently`, async (t) => {
     const root = await workspace(t);
+    const expected = EXPECTED_CLIENT_TARGETS[client];
     const first = await setupProject({ workspace: root, client });
     assert.equal(first.configured, true);
+    assert.equal(first.configPath, path.join(root, expected.relative));
+    assert.equal(first.skillDir, path.join(root, expected.skillBase, "mobiloop-mobile-qa"));
     const source = await fs.readFile(first.configPath, "utf8");
     const config = client === "codex" ? parse(source) : JSON.parse(source);
-    const server = (client === "codex" ? config.mcp_servers : config.mcpServers).mobiloop;
+    const server = config[expected.key].mobiloop;
     assert.equal(server.command, process.execPath);
     assert.equal(server.env.MOBILOOP_WORKSPACE_ROOT, root);
     assert.equal(server.env.MOBILOOP_SECURITY_MODE, "secure");
@@ -93,11 +123,13 @@ test("setup rejects conflicting config or customized skill before writing anythi
 
 test("setup explicit replacement retains other servers and private backups", async (t) => {
   const root = await workspace(t);
-  const original = '{"mcpServers":{"mobiloop":{"command":"old"},"other":{"command":"keep"}}}';
-  await fs.writeFile(path.join(root, ".mcp.json"), original);
+  const original = '{"servers":{"mobiloop":{"command":"old"},"other":{"command":"keep"}}}';
+  await fs.mkdir(path.join(root, ".vscode"), { recursive: true });
+  await fs.writeFile(path.join(root, ".vscode", "mcp.json"), original);
   const result = await setupProject({ workspace: root, client: "vscode", replace: true });
+  assert.equal(result.configPath, path.join(root, ".vscode", "mcp.json"));
   assert.equal(
-    JSON.parse(await fs.readFile(result.configPath, "utf8")).mcpServers.other.command,
+    JSON.parse(await fs.readFile(result.configPath, "utf8")).servers.other.command,
     "keep"
   );
   assert.ok(
@@ -133,4 +165,162 @@ test("setup refuses redirected client and backup directories", async (t) => {
   );
   await assert.rejects(setupProject({ workspace: root, client: "cursor" }), /symbolic-link/);
   assert.deepEqual(await fs.readdir(outside), []);
+});
+
+function prepared(root: string, ready: boolean): BootstrapResult {
+  return {
+    ready,
+    dryRun: false,
+    target: "android",
+    toolsDir: root,
+    checks: [],
+    env: ready
+      ? {
+          APPIUM_HOME: path.join(root, "private-drivers"),
+          JAVA_HOME: path.join(root, "jdk"),
+          PATH: path.join(root, "private-bin")
+        }
+      : {},
+    existingInstallationsChanged: false,
+    deviceReadinessChecked: false
+  };
+}
+test("optional preparation failure leaves existing configuration, skill and ignore bytes intact", async (t) => {
+  const root = await workspace(t);
+  const initial = await setupProject({ workspace: root, client: "claude" });
+  const before = await fs.readFile(initial.configPath, "utf8");
+  const ignore = await fs.readFile(path.join(root, ".gitignore"), "utf8");
+  const skill = await fs.readFile(path.join(initial.skillDir, "SKILL.md"), "utf8");
+  const result = await setupProject(
+    { workspace: root, client: "claude", replace: true, installMissing: { target: "android" } },
+    async () => prepared(root, false)
+  );
+  assert.equal(result.configured, false);
+  assert.deepEqual(result.changedFiles, []);
+  assert.deepEqual(result.backups, []);
+  assert.equal(await fs.readFile(initial.configPath, "utf8"), before);
+  assert.equal(await fs.readFile(path.join(root, ".gitignore"), "utf8"), ignore);
+  assert.equal(await fs.readFile(path.join(initial.skillDir, "SKILL.md"), "utf8"), skill);
+});
+test("optional preparation environment is applied only after success, with replacement consent and backups", async (t) => {
+  const root = await workspace(t);
+  const initial = await setupProject({ workspace: root, client: "claude" });
+  const before = await fs.readFile(initial.configPath, "utf8");
+  const prepare = async () => prepared(root, true);
+  await assert.rejects(
+    setupProject(
+      { workspace: root, client: "claude", installMissing: { target: "android" } },
+      prepare
+    ),
+    /--replace/
+  );
+  assert.equal(await fs.readFile(initial.configPath, "utf8"), before);
+  const result = await setupProject(
+    { workspace: root, client: "claude", replace: true, installMissing: { target: "android" } },
+    prepare
+  );
+  const config = JSON.parse(await fs.readFile(result.configPath, "utf8"));
+  assert.equal(config.mcpServers.mobiloop.env.APPIUM_HOME, prepared(root, true).env.APPIUM_HOME);
+  assert.equal(await fs.readFile(result.backups[0], "utf8"), before);
+  const second = await setupProject(
+    { workspace: root, client: "claude", installMissing: { target: "android" } },
+    prepare
+  );
+  assert.deepEqual(second.changedFiles, []);
+  const preview = await setupProject(
+    { workspace: root, client: "claude", dryRun: true, installMissing: { target: "android" } },
+    async () => ({ ...prepared(root, true), dryRun: true })
+  );
+  assert.deepEqual(preview.changedFiles, []);
+});
+test("invalid client settings and preview never invoke an authorized installer", async (t) => {
+  const root = await workspace(t);
+  await fs.writeFile(path.join(root, ".mcp.json"), "{malformed");
+  let called = false;
+  const prepare = async () => {
+    called = true;
+    return prepared(root, true);
+  };
+  await assert.rejects(
+    setupProject(
+      { workspace: root, client: "claude", installMissing: { target: "android" } },
+      prepare
+    )
+  );
+  assert.equal(called, false);
+  await fs.rm(path.join(root, ".mcp.json"));
+  const result = await setupProject(
+    { workspace: root, client: "claude", dryRun: true, installMissing: { target: "android" } },
+    async (options) => {
+      assert.equal(options.dryRun, true);
+      return { ...prepared(root, false), dryRun: true };
+    }
+  );
+  assert.equal(result.configured, false);
+  assert.deepEqual(await fs.readdir(root), []);
+  const initial = await setupProject({ workspace: root, client: "claude" });
+  const before = await fs.readFile(initial.configPath, "utf8");
+  const pending = await setupProject(
+    { workspace: root, client: "claude", dryRun: true, installMissing: { target: "android" } },
+    async () => ({ ...prepared(root, false), dryRun: true })
+  );
+  assert.equal(pending.configured, false);
+  assert.ok(pending.changedFiles.includes(initial.configPath));
+  assert.equal(await fs.readFile(initial.configPath, "utf8"), before);
+});
+
+test("setup --install-missing fails fast before bootstrap when existing config already conflicts", async (t) => {
+  const root = await workspace(t);
+  const original = '{"mcpServers":{"mobiloop":{"command":"do-not-replace"}}}';
+  await fs.writeFile(path.join(root, ".mcp.json"), original);
+  let called = false;
+  await assert.rejects(
+    setupProject(
+      { workspace: root, client: "claude", installMissing: { target: "android" } },
+      async () => {
+        called = true;
+        return prepared(root, true);
+      }
+    ),
+    /already differs/
+  );
+  assert.equal(called, false);
+  assert.equal(await fs.readFile(path.join(root, ".mcp.json"), "utf8"), original);
+});
+
+test("doctor suggestedFix distinguishes git_repository from missing git binary", () => {
+  const repoFix = suggestedFix("git_repository");
+  assert.match(repoFix, /git init/);
+  assert.doesNotMatch(repoFix, /Install Git/);
+  assert.match(suggestedFix("command:git"), /Install Git/);
+});
+
+test("cli supports --version/-v and redacts secrets in uncaught errors", async () => {
+  const jsEntry = fileURLToPath(new URL("../src/cli.js", import.meta.url));
+  const tsEntry = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+  const hasJs = await fs.access(jsEntry).then(
+    () => true,
+    () => false
+  );
+  const runCli = (args: string[]) =>
+    execFileSync(
+      process.execPath,
+      hasJs ? [jsEntry, ...args] : ["--import", "tsx", tsEntry, ...args],
+      {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"]
+      }
+    );
+
+  assert.equal(runCli(["--version"]).trim(), PACKAGE_VERSION);
+  assert.equal(runCli(["-v"]).trim(), PACKAGE_VERSION);
+  assert.throws(
+    () => runCli(["unknown-ghp_1234567890123456789012345"]),
+    (error: unknown) => {
+      const stderr = (error as { stderr?: string }).stderr ?? "";
+      assert.match(stderr, /\[REDACTED_GITHUB_TOKEN\]/);
+      assert.doesNotMatch(stderr, /ghp_1234567890123456789012345/);
+      return true;
+    }
+  );
 });

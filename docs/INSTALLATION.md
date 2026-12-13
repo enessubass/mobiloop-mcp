@@ -41,7 +41,7 @@ In an interactive terminal, `node dist/src/cli.js setup` asks for project, clien
 
 For `generic`, import the fragment into your client's supported location; automatic discovery is not assumed. Client format support does not prove every model/client follows the skill correctly.
 
-Setup keeps secure mode and captures only toolchain variables: `PATH`, `JAVA_HOME`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `DEVELOPER_DIR`, `APPIUM_HOME`. It copies no API keys or account tokens. Review machine-specific paths before sharing configuration. Setup does not change global client settings, install SDKs/drivers, start servers, modify app source/data, or authorize future tool actions.
+Setup keeps secure mode and captures only toolchain variables: `PATH`, `JAVA_HOME`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `DEVELOPER_DIR`, `APPIUM_HOME`. It copies no API keys or account tokens. Review machine-specific paths before sharing configuration. Default setup does not install SDKs/drivers. Setup never changes global client settings, starts servers, modifies app source/data, or authorizes future tool actions.
 
 Reload the agent and review its MCP trust prompt. Confirm `policy.list_tools` and `build.detect_project` are callable. Codex setup writes `tool_timeout_sec = 1800` so first mobile builds and driver startup are not cut off by its default 60-second tool deadline; this is a per-call ceiling, not extra consent or a reset of the skill's shared run budget. See the [official OpenAI MCP configuration](https://learn.chatgpt.com/docs/extend/mcp). Other clients retain their own timeout settings; adjust them for long builds separately from MobiLoop command limits.
 
@@ -54,6 +54,42 @@ node dist/src/cli.js setup --workspace /absolute/path/to/mobile-app --client cur
 Setup parses and preserves unrelated servers/settings. New TOML sections are appended without removing comments. The same setup is idempotent. Invalid JSON/TOML, symbolic-link destinations, and conflicting MobiLoop entries/customized skills stop before writes. JSON client files must be strict JSON; JSONC requires manual review instead of silent comment removal.
 
 After reviewing a conflict, use `--replace --yes` to intentionally update the MobiLoop entry or bundled skill. Exact original files are backed up under `.mobiloop/setup-backups/`; setup adds `.mobiloop/` to `.gitignore` if missing. Backups can contain credentials from existing configuration: keep them private. Other servers remain intact. Replacing a Codex entry may reserialize TOML comments, with the original retained in its backup. Extra skill files are not deleted.
+
+## Optional Private Toolchain Preparation
+
+The default remains read-only for prerequisites. Opt in explicitly, with a specific platform:
+
+```bash
+node dist/src/cli.js bootstrap --target android --dry-run
+node dist/src/cli.js setup --workspace /absolute/path/to/mobile-app --client codex --install-missing --target android --yes
+```
+
+`bootstrap --target android|ios --yes` prepares tools without editing any project. `setup --install-missing` also writes client configuration/skill, but only if required preparation succeeds. Both support `--tools-dir /absolute/path/to/new-private-cache` and `--dry-run`; previews do not create files or download anything. Use the same cache path for subsequent setup/doctor commands.
+
+The default cache is `~/.mobiloop/toolchains`. Existing SDKs and Appium homes are not upgraded or given additional drivers. If the required Appium driver is missing, a separate Appium 3.6.0 and UiAutomator2 7.2.2 (Android) or XCUITest 11.4.0 (iOS) are installed with private npm configuration/cache/home and `APPIUM_HOME`. Package lifecycle scripts are disabled. Downloads still depend on Google/npm availability and their packages; this is not an offline toolchain bundle.
+
+Android searches the configured SDK, the conventional Android Studio SDK directory, then `PATH`. Working adb/emulator tools are reused without modifying their SDK packages. If missing, preparation can download Google's command-line tools, verify a pinned SHA-256, and install private platform-tools, emulator, API 35 and build-tools 35.0.0. New SDK installation requires a working JDK 21+ and **separate license consent**, after reviewing the [Android SDK terms](https://developer.android.com/studio/terms):
+
+```bash
+node dist/src/cli.js setup --workspace /absolute/path/to/mobile-app --client codex --install-missing --target android --accept-android-licenses --yes
+```
+
+`--yes` alone never accepts Android licenses. A working JDK 17+ is required when reusing SDK tools; the app may require another JDK/API/build-tools version. Framework SDKs (Flutter/React Native), project dependencies, system images and AVDs are not installed. No emulator/device is created, booted, reset, or erased. Verified automatic SDK downloads cover macOS arm64/x64, Linux x64, Windows x64; unsupported combinations need manual setup. Appium preparation requires Node 20.19+, 22.12+, or 24+, with npm; it never upgrades Node/Java.
+
+For iOS, use `--target ios` on macOS. MobiLoop detects full Xcode and can set process-local `DEVELOPER_DIR` for the generated configuration. Full Xcode installation, Apple sign-in, first-launch/license acceptance and simulator runtime downloads remain manual. It never runs `sudo`, `brew`, global npm installation, `xcode-select --switch`, or shell startup edits.
+
+Installation directories have stable, unique paths. Only a successful verified preparation atomically activates the target profile; a failed independent step rolls back newly created installations, leaves the prior profile intact, and returns nonzero with component results. Existing project configuration is not rewritten on preparation failure. Run normal setup without `--install-missing` to configure MobiLoop even while prerequisites remain incomplete. Existing entries that would change still require reviewed `--replace --yes` and retain exact backups.
+
+After setup, reload the agent. To diagnose the same private toolchain from a terminal:
+
+```bash
+node dist/src/cli.js doctor --workspace /absolute/path/to/mobile-app --target android --managed-tools
+# Add --tools-dir if a custom cache was used.
+```
+
+Managed profiles are loaded only with explicit opt-in; doctor never installs or starts anything. Bootstrap's `ready` means tool checks passed, not successful app builds, simulator runtimes, active devices or Appium sessions. Existing SDKs reused by bootstrap can still need project-specific packages, which doctor does not install.
+
+Cache protections reject unowned nonempty directories, symlink redirects and concurrent installation. Do not point `--tools-dir` at an existing SDK, project checkout or shared writable directory. A hard kill/power loss can leave an unreferenced install and `.install-lock`: after verifying no bootstrap process remains, inspect/remove only that lock, then retry. Previous activated installs are intentionally retained because other client configurations may reference them; remove only known-unused private installation directories after checking those references. No destructive automatic cache cleanup is performed.
 
 ## Diagnose Prerequisites
 
@@ -74,6 +110,10 @@ Continue with the [Flutter quickstart](QUICKSTART_FLUTTER.md), [skill workflow](
 
 ## Validation
 
-`npm test` covers preservation, backups, idempotency, previews, unsafe destinations, missing-tool diagnostics, and generated-config MCP startup. `npm run test:install` packs and installs the built project in a clean temporary directory with spaces, then runs setup, doctor, MCP discovery, and approval checks from that installed copy. It uses no global installation and removes its temporary workspace.
+`npm test` covers preservation, backups, idempotency, previews, unsafe destinations, missing-tool diagnostics, and generated-config MCP startup. Bootstrap tests additionally inject npm, driver, SDK and partial-download failures, verify profile/config preservation and owned process-tree timeout cleanup, and reject checksum/ZIP traversal/symlink/duplicate attacks. `npm run test:install` packs and installs the built project in a clean temporary directory with spaces, then runs setup, doctor, MCP discovery, and approval checks from that installed copy. It uses no global installation and removes its temporary workspace.
+
+`npm run test:bootstrap -- --yes` is an explicit network smoke test, not part of `npm test`. It needs an existing working Android SDK/JDK, installs private Appium/UiAutomator2, starts its own loopback server on an unused port, verifies idempotent setup and unchanged existing SDK/Appium metadata, then cleans up its own server/files. It does not accept SDK licenses or claim device readiness.
+
+On macOS, `npm run test:bootstrap -- --target ios --yes` repeats that smoke test with full Xcode and a private XCUITest driver, without starting a simulator.
 
 Formats were checked against official [Codex MCP](https://developers.openai.com/codex/mcp/), [Codex skills](https://developers.openai.com/codex/skills/), [Claude MCP](https://code.claude.com/docs/en/mcp), [Cursor MCP](https://cursor.com/docs/context/mcp), [Cursor skills](https://cursor.com/docs/skills), and [VS Code MCP](https://code.visualstudio.com/docs/agent-customization/mcp-servers) documentation. Client trust and approvals remain enabled.

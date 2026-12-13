@@ -273,10 +273,26 @@ function listenServer(server: http.Server, host: string, port: number): Promise<
   });
 }
 
-function readJsonBody(
+export function readJsonBody(
   req: http.IncomingMessage,
   maxBodyBytes: number
 ): Promise<ReadJsonBodyResult> {
+  if (req.aborted || (req.destroyed && !req.complete)) {
+    return Promise.resolve({
+      ok: false,
+      status: 400,
+      closeConnection: true,
+      body: {
+        jsonrpc: "2.0",
+        error: {
+          code: -32700,
+          message: "Request aborted while reading request body"
+        },
+        id: null
+      }
+    });
+  }
+
   const contentLengthHeader = headerValue(req.headers["content-length"]);
   if (contentLengthHeader !== undefined) {
     const declaredLength = Number(contentLengthHeader);
@@ -302,6 +318,7 @@ function readJsonBody(
     const chunks: Buffer[] = [];
     let totalBytes = 0;
     let settled = false;
+    let ended = false;
 
     const finish = (result: ReadJsonBodyResult) => {
       if (settled) return;
@@ -309,6 +326,8 @@ function readJsonBody(
       req.off("data", onData);
       req.off("end", onEnd);
       req.off("error", onError);
+      req.off("aborted", onAborted);
+      req.off("close", onClose);
       resolve(result);
     };
 
@@ -337,6 +356,7 @@ function readJsonBody(
     };
 
     const onEnd = () => {
+      ended = true;
       const rawText = Buffer.concat(chunks).toString("utf8");
       if (rawText.trim() === "") {
         finish({
@@ -372,6 +392,7 @@ function readJsonBody(
     };
 
     const onError = () => {
+      chunks.length = 0;
       finish({
         ok: false,
         status: 400,
@@ -386,9 +407,34 @@ function readJsonBody(
       });
     };
 
+    const onAborted = () => {
+      chunks.length = 0;
+      finish({
+        ok: false,
+        status: 400,
+        closeConnection: true,
+        body: {
+          jsonrpc: "2.0",
+          error: {
+            code: -32700,
+            message: "Request aborted while reading request body"
+          },
+          id: null
+        }
+      });
+    };
+
+    const onClose = () => {
+      if (!req.complete && !ended) {
+        onAborted();
+      }
+    };
+
     req.on("data", onData);
     req.on("end", onEnd);
     req.on("error", onError);
+    req.once("aborted", onAborted);
+    req.once("close", onClose);
   });
 }
 
@@ -447,6 +493,7 @@ function sendJson(
   body: Record<string, unknown>,
   extraHeaders?: Record<string, string>
 ): void {
+  if (res.writableEnded || res.destroyed || res.headersSent) return;
   const payload = JSON.stringify(body);
   res.writeHead(status, {
     "Content-Type": "application/json",

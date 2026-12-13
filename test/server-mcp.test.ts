@@ -6,8 +6,10 @@ import { Client, type ClientOptions } from "@modelcontextprotocol/sdk/client/ind
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { createMcpServer } from "../src/server.js";
+import { allTools } from "../src/tools/index.js";
 import { McpTool, ServerConfig, jsonResponse } from "../src/types.js";
 import { objectSchema, stringSchema } from "../src/schema.js";
+import { signApproval } from "../src/utils/approval.js";
 import { createTestConfig } from "./helpers.js";
 
 const ONE_PIXEL_PNG = Buffer.from(
@@ -460,5 +462,125 @@ test("MCP CallTool falls back to standard approval error when client lacks elici
     assert.equal(executions, 0);
   } finally {
     await pair.close();
+  }
+});
+
+test("MCP CallTool refuses unsigned elicitation bypass when MOBILOOP_APPROVAL_SECRET is set", async () => {
+  const previousSecret = process.env.MOBILOOP_APPROVAL_SECRET;
+  const secret = "super-strong-hmac-secret-for-test";
+  process.env.MOBILOOP_APPROVAL_SECRET = secret;
+
+  let executions = 0;
+  let elicitCalls = 0;
+  const riskyTool: McpTool = {
+    name: "device.clear_app_data",
+    description: "Clear app data on target device",
+    inputSchema: objectSchema({ packageName: stringSchema }),
+    async handler() {
+      executions += 1;
+      return jsonResponse({ cleared: true, executions });
+    }
+  };
+
+  const config = await createTestConfig({ requireApproval: true });
+  const pair = await connectTestPair(
+    [riskyTool],
+    config,
+    { capabilities: { elicitation: {} } },
+    (client) => {
+      client.setRequestHandler(ElicitRequestSchema, async () => {
+        elicitCalls += 1;
+        return {
+          action: "accept" as const,
+          content: {
+            approved: true,
+            reason: "Attempted unsigned elicitation approval"
+          }
+        };
+      });
+    }
+  );
+
+  try {
+    // 1. Without an approval payload, elicitation must NOT bypass MOBILOOP_APPROVAL_SECRET.
+    const unsignedCall = await pair.client.callTool({
+      name: "device.clear_app_data",
+      arguments: { packageName: "com.example.demo" }
+    });
+    assert.equal(unsignedCall.isError, true);
+    const unsignedText = (unsignedCall.content as Array<{ text?: string }>)
+      .map((entry) => entry.text ?? "")
+      .join("");
+    assert.match(unsignedText, /MOBILOOP_APPROVAL_SECRET|HMAC-SHA256|Approval required/);
+    assert.equal(elicitCalls, 0);
+    assert.equal(executions, 0);
+
+    // 2. Unsigned approval payload must also be rejected.
+    const missingSigCall = await pair.client.callTool({
+      name: "device.clear_app_data",
+      arguments: {
+        packageName: "com.example.demo",
+        approval: {
+          approved: true,
+          approvedBy: "qa-lead",
+          reason: "Missing signature"
+        }
+      }
+    });
+    assert.equal(missingSigCall.isError, true);
+    assert.equal(executions, 0);
+
+    // 3. Valid HMAC-signed approval payload succeeds.
+    const approvalBase = {
+      approvedBy: "qa-lead",
+      reason: "Signed fixture reset",
+      expiresAt: new Date(Date.now() + 60_000).toISOString()
+    };
+    const signedCall = await pair.client.callTool({
+      name: "device.clear_app_data",
+      arguments: {
+        packageName: "com.example.demo",
+        approval: {
+          approved: true,
+          ...approvalBase,
+          signature: signApproval("device.clear_app_data", approvalBase, secret)
+        }
+      }
+    });
+    assert.equal(signedCall.isError, undefined);
+    assert.equal(executions, 1);
+    assert.equal(elicitCalls, 0);
+  } finally {
+    await pair.close();
+    if (previousSecret === undefined) {
+      delete process.env.MOBILOOP_APPROVAL_SECRET;
+    } else {
+      process.env.MOBILOOP_APPROVAL_SECRET = previousSecret;
+    }
+  }
+});
+
+test("policy.list_tools filters by config.toolProfile to match tools/list exactly", async () => {
+  for (const profile of ["minimal", "security"] as const) {
+    const config = await createTestConfig({ toolProfile: profile, requireApproval: false });
+    const pair = await connectTestPair(allTools(config.toolPolicies), config);
+    try {
+      const listed = await pair.client.listTools();
+      const listedNames = listed.tools.map((tool) => tool.name).sort();
+
+      const policyRes = await pair.client.callTool({
+        name: "policy.list_tools",
+        arguments: {}
+      });
+      assert.equal(policyRes.isError, undefined);
+      const parsed = JSON.parse(
+        (policyRes.content as Array<{ text?: string }>).map((entry) => entry.text ?? "").join("")
+      ) as { tools: Array<{ name: string }> };
+      const policyNames = parsed.tools.map((tool) => tool.name).sort();
+
+      assert.deepEqual(policyNames, listedNames);
+    } finally {
+      await pair.close();
+    }
   }
 });

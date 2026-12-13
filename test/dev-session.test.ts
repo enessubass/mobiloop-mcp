@@ -219,7 +219,7 @@ rl.on("line", (line) => {
     assert.equal(reloadResponse.kind, "react-native");
     assert.equal(reloadResponse.reloaded, true);
     assert.equal(reloadResponse.mode, "hot_reload");
-    assert.equal(reloadResponse.transport, "metro-http+stdin");
+    assert.equal(reloadResponse.transport, "metro-http");
     assert.deepEqual(reloadPaths, ["/reload"]);
 
     const stopResponse = parseJson(await stopTool.handler({ sessionId: "rn-metro-1" }, { config }));
@@ -231,10 +231,73 @@ rl.on("line", (line) => {
     const logContent = await fs.readFile(stopResponse.logPath as string, "utf8");
     assert.ok(logContent.includes("Welcome to Metro"));
     const stdinReceived = await fs.readFile(stdinLogPath, "utf8");
-    assert.ok(stdinReceived.includes("r\n"));
+    assert.equal(
+      stdinReceived.includes("r\n"),
+      false,
+      "must not double-send stdin 'r\\n' when Metro HTTP /reload succeeds"
+    );
+    assert.ok(stdinReceived.includes("q\n"));
   } finally {
     await stopAllDevSessions();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("Metro reload falls back to stdin 'r\\n' when HTTP /reload is unavailable", async () => {
+  const config = await createTestConfig();
+  // Acquire and close an ephemeral port so HTTP /reload fails deterministically
+  const tempServer = http.createServer();
+  await new Promise<void>((resolve) => tempServer.listen(0, "127.0.0.1", () => resolve()));
+  const address = tempServer.address();
+  assert.ok(address && typeof address === "object");
+  const unusedPort = address.port;
+  await new Promise<void>((resolve) => tempServer.close(() => resolve()));
+
+  const metroScriptPath = path.join(config.workspaceRoot, "fake-metro-stdin-only.mjs");
+  const stdinLogPath = path.join(config.workspaceRoot, "metro-fallback-stdin.log");
+  await fs.writeFile(
+    metroScriptPath,
+    `
+import fs from "node:fs";
+import readline from "node:readline";
+
+console.log("Welcome to Metro v0.81");
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  fs.appendFileSync(${JSON.stringify(stdinLogPath)}, line + "\\n");
+  if (line.trim() === "q") {
+    process.exit(0);
+  }
+});
+`,
+    "utf8"
+  );
+
+  try {
+    await startDevSession({
+      kind: "react-native",
+      projectDir: config.workspaceRoot,
+      sessionId: "rn-metro-fallback",
+      metroPort: unusedPort,
+      command: process.execPath,
+      args: [metroScriptPath],
+      waitReadyMs: 5_000,
+      config
+    });
+
+    const reload = await triggerHotReload({
+      sessionId: "rn-metro-fallback",
+      timeoutMs: 2_000
+    });
+    assert.equal(reload.reloaded, true);
+    assert.equal(reload.transport, "metro-stdin");
+
+    const stopped = await stopDevSession({ sessionId: "rn-metro-fallback", config });
+    assert.equal(stopped.stopped, true);
+    const stdinReceived = await fs.readFile(stdinLogPath, "utf8");
+    assert.equal(stdinReceived, "r\nq\n");
+  } finally {
+    await stopAllDevSessions();
   }
 });
 
@@ -269,9 +332,23 @@ process.on("SIGTERM", () => {
     args: ["expo", "start", "--port", "8082"]
   });
   assert.deepEqual(
+    defaultDevCommand({ kind: "react-native", metroPort: 8083, packageManager: "yarn" }),
+    {
+      command: "yarn",
+      args: ["start", "--port", "8083"]
+    }
+  );
+  assert.deepEqual(
     defaultDevCommand({ kind: "react-native", metroPort: 8083, packageManager: "pnpm" }),
     {
       command: "pnpm",
+      args: ["start", "--port", "8083"]
+    }
+  );
+  assert.deepEqual(
+    defaultDevCommand({ kind: "react-native", metroPort: 8083, packageManager: "npm" }),
+    {
+      command: "npm",
       args: ["start", "--", "--port", "8083"]
     }
   );

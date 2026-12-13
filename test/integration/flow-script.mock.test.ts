@@ -654,3 +654,85 @@ test("flow.generate_test_scenarios ranks by goal and flow.select_scenarios_for_d
   assert.ok(diffPayload.selectedScenarios.length > 0);
   assert.ok(diffPayload.skippedCount > 0);
 });
+
+test("flow.run_script type action supports css selector and -ios class chain locators", async () => {
+  const seenLocators: Array<{ using: unknown; value: unknown }> = [];
+  const mock = await startMockAppium({
+    respond: (request) => {
+      if (request.method === "POST" && request.path === "/session/s1/element") {
+        seenLocators.push({ using: request.body.using, value: request.body.value });
+        return new Response(
+          JSON.stringify({ value: { "element-6066-11e4-a52e-4f735466cecf": "el-1" } })
+        );
+      }
+      if (request.method === "POST" && request.path === "/session/s1/element/el-1/clear") {
+        return new Response(JSON.stringify({ value: null }));
+      }
+      if (request.method === "POST" && request.path === "/session/s1/element/el-1/value") {
+        return new Response(JSON.stringify({ value: null }));
+      }
+      return undefined;
+    }
+  });
+  const config = await createTestConfig({ appiumServerUrl: mock.serverUrl });
+  try {
+    const tool = flowTools().find((entry) => entry.name === "flow.run_script")!;
+    const result = await tool.handler(
+      {
+        sessionId: "s1",
+        delayMs: 0,
+        steps: [
+          {
+            action: "type",
+            locator: { strategy: "css selector", value: "input[name='email']" },
+            text: "qa@example.com",
+            clearFirst: false
+          },
+          {
+            action: "type",
+            locator: {
+              strategy: "-ios class chain",
+              value: "**/XCUIElementTypeTextField[`name == 'search'`]"
+            },
+            text: "shoes",
+            clearFirst: false
+          },
+          {
+            action: "type",
+            locator: {
+              strategy: "-android viewtag",
+              value: "promo_code_input"
+            },
+            text: "SAVE20",
+            clearFirst: false
+          }
+        ]
+      },
+      { config }
+    );
+    const payload = JSON.parse(
+      result.content.map((entry) => ("text" in entry ? entry.text : "")).join("\n")
+    );
+    assert.equal(payload.passed, true);
+    assert.equal(payload.executed.length, 3);
+    assert.ok(
+      seenLocators.some(
+        (entry) => entry.using === "css selector" && entry.value === "input[name='email']"
+      )
+    );
+    assert.ok(
+      seenLocators.some(
+        (entry) =>
+          entry.using === "-ios class chain" &&
+          entry.value === "**/XCUIElementTypeTextField[`name == 'search'`]"
+      )
+    );
+    assert.ok(
+      seenLocators.some(
+        (entry) => entry.using === "-android viewtag" && entry.value === "promo_code_input"
+      )
+    );
+  } finally {
+    await mock.close();
+  }
+});

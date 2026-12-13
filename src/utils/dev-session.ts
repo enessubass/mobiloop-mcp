@@ -151,9 +151,13 @@ export function defaultDevCommand(options: {
     };
   }
   if (options.packageManager) {
+    const args =
+      options.packageManager === "npm"
+        ? ["start", "--", "--port", String(options.metroPort)]
+        : ["start", "--port", String(options.metroPort)];
     return {
       command: options.packageManager,
-      args: ["start", "--", "--port", String(options.metroPort)]
+      args
     };
   }
   return {
@@ -394,8 +398,7 @@ export async function triggerHotReload(options: TriggerHotReloadOptions): Promis
     httpError = error;
   }
 
-  const stdinWritten = writeStdin(session, "r\n");
-  if (!httpOk && !stdinWritten) {
+  if (!httpOk && !writeStdin(session, "r\n")) {
     const detail = httpError instanceof Error ? httpError.message : String(httpError ?? "failed");
     throw new Error(
       `Failed to trigger Metro reload on port ${metroPort} and stdin is not writable: ${detail}`,
@@ -403,8 +406,7 @@ export async function triggerHotReload(options: TriggerHotReloadOptions): Promis
     );
   }
 
-  const transport =
-    httpOk && stdinWritten ? "metro-http+stdin" : httpOk ? "metro-http" : "metro-stdin";
+  const transport = httpOk ? "metro-http" : "metro-stdin";
 
   return {
     sessionId: session.sessionId,

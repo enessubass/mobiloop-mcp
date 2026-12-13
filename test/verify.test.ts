@@ -406,4 +406,62 @@ exit 1
   assert.equal(overBudget.passed, false);
   assert.equal(overBudget.thresholds.memoryPassed, false);
   assert.equal(overBudget.thresholds.jankPassed, false);
+
+  await assert.rejects(
+    tool.handler({ packageName: "com.demo.app;id" }, { config: adbConfig }),
+    /Invalid packageName/
+  );
+});
+
+test("verify.assert_no_crash_in_logcat catches fatal crash from crash buffer after PID restart and validates packageName", async () => {
+  const config = await createTestConfig();
+  const fakeAdbPath = path.join(config.workspaceRoot, "fake-adb-crash.sh");
+  await fs.writeFile(
+    fakeAdbPath,
+    `#!/bin/sh
+if echo "$*" | grep -q "pidof"; then
+  echo "2222"
+  exit 0
+fi
+if echo "$*" | grep -q -- "-b crash"; then
+  cat <<'EOF'
+--------- beginning of crash
+E/AndroidRuntime( 1111): FATAL EXCEPTION: main
+E/AndroidRuntime( 1111): Process: com.demo.app, PID: 1111
+E/AndroidRuntime( 1111): java.lang.NullPointerException: boom
+EOF
+  exit 0
+fi
+if echo "$*" | grep -q -- "--pid 2222"; then
+  echo "I/DemoApp( 2222): Restarted cleanly after crash"
+  exit 0
+fi
+exit 0
+`,
+    { encoding: "utf8", mode: 0o755 }
+  );
+
+  const adbConfig = { ...config, adbPath: fakeAdbPath };
+  const tools = new Map(verifyTools().map((entry) => [entry.name, entry]));
+  const crashTool = tools.get("verify.assert_no_crash_in_logcat")!;
+
+  const result = parseJsonResponse(
+    await crashTool.handler(
+      { serial: "emulator-5554", packageName: "com.demo.app" },
+      { config: adbConfig }
+    )
+  );
+  assert.equal(result.passed, false);
+  assert.ok(result.findings.some((entry: string) => entry.includes("FATAL EXCEPTION")));
+
+  await assert.rejects(
+    crashTool.handler({ packageName: "com.demo;rm -rf /" }, { config: adbConfig }),
+    /Invalid packageName/
+  );
+  await assert.rejects(
+    tools
+      .get("verify.collect_evidence")!
+      .handler({ packageName: "com.demo$(id)" }, { config: adbConfig }),
+    /Invalid packageName/
+  );
 });

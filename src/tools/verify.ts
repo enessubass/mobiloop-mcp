@@ -116,7 +116,9 @@ export function verifyTools(): McpTool[] {
       async handler(input, { config }) {
         const args = asObject(input ?? {});
         const serial = optionalString(args, "serial");
-        const packageName = optionalString(args, "packageName");
+        const rawPackageName = optionalString(args, "packageName");
+        const packageName =
+          rawPackageName !== undefined ? validateAndroidPackageName(rawPackageName) : undefined;
         const logPath = optionalString(args, "logPath");
         const logText = logPath
           ? await fs.readFile(resolveWorkspacePathAllowArtifacts(config, logPath), "utf8")
@@ -339,7 +341,9 @@ export function verifyTools(): McpTool[] {
         const serverUrl = optionalString(args, "serverUrl") ?? config.appiumServerUrl;
         const sessionId = optionalString(args, "sessionId");
         const serial = optionalString(args, "serial");
-        const packageName = optionalString(args, "packageName");
+        const rawPackageName = optionalString(args, "packageName");
+        const packageName =
+          rawPackageName !== undefined ? validateAndroidPackageName(rawPackageName) : undefined;
         const prefix = optionalString(args, "prefix") ?? "evidence";
         const evidence: Record<string, string> = {};
         if (sessionId) {
@@ -453,7 +457,7 @@ export function verifyTools(): McpTool[] {
       ),
       async handler(input, { config }) {
         const args = asObject(input);
-        const packageName = requireString(args, "packageName");
+        const packageName = validateAndroidPackageName(requireString(args, "packageName"));
         const serial = optionalString(args, "serial");
         const maxMemoryMb = optionalNumber(args, "maxMemoryMb");
         const maxJankRatio = optionalNumber(args, "maxJankRatio");
@@ -806,6 +810,13 @@ export function verifyTools(): McpTool[] {
   ];
 }
 
+function validateAndroidPackageName(value: string): string {
+  if (!/^[A-Za-z][A-Za-z0-9_.]*$/.test(value)) {
+    throw new Error(`Invalid packageName: ${value}`);
+  }
+  return value;
+}
+
 async function pullLogcat(
   config: ServerConfig,
   serial?: string,
@@ -819,10 +830,28 @@ async function pullLogcat(
     {
       cwd: config.workspaceRoot,
       config,
-      allowFailure: true
+      allowFailure: true,
+      maxOutputBytes: config.maxOutputBytes
     }
   );
-  return result.stdout + result.stderr;
+  let combinedLogs = result.stdout + result.stderr;
+  if (packageName) {
+    const crashResult = await runCommand(
+      config.adbPath,
+      [...serialArgs, "logcat", "-b", "crash", "-d"],
+      {
+        cwd: config.workspaceRoot,
+        config,
+        allowFailure: true,
+        maxOutputBytes: Math.min(config.maxOutputBytes, 262_144)
+      }
+    );
+    const crashText = (crashResult.stdout + crashResult.stderr).trim();
+    if (crashText && (pid || !combinedLogs.includes(crashText))) {
+      combinedLogs = `${combinedLogs}${combinedLogs.endsWith("\n") || !combinedLogs ? "" : "\n"}--- crash buffer ---\n${crashText}\n`;
+    }
+  }
+  return combinedLogs;
 }
 
 async function pidOf(
@@ -836,7 +865,9 @@ async function pidOf(
     config,
     allowFailure: true
   });
-  return result.stdout.trim().split(/\s+/)[0] || undefined;
+  if (result.exitCode !== 0) return undefined;
+  const pid = result.stdout.trim().split(/\s+/)[0];
+  return pid && /^\d+$/.test(pid) ? pid : undefined;
 }
 
 function normalizeHeaders(value: unknown, fieldName = "headers"): Record<string, string> {

@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
 import http from "node:http";
+import net from "node:net";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { startHttpMcpServer } from "../src/http-server.js";
+import { readJsonBody, startHttpMcpServer } from "../src/http-server.js";
 import { PACKAGE_VERSION } from "../src/version.js";
 import { createTestConfig } from "./helpers.js";
 
@@ -403,5 +405,86 @@ test("CLI serve-http starts server with --token-env, omits secret from stdout, a
     if (child.exitCode === null) {
       child.kill("SIGKILL");
     }
+  }
+});
+
+test("readJsonBody settles cleanly on aborted/premature close without leaking listeners and server stays healthy", async () => {
+  const makeFakeReq = () => {
+    const emitter = new EventEmitter() as EventEmitter & {
+      headers: Record<string, string | undefined>;
+      complete: boolean;
+      aborted: boolean;
+      destroyed: boolean;
+      pause: () => void;
+    };
+    emitter.headers = {};
+    emitter.complete = false;
+    emitter.aborted = false;
+    emitter.destroyed = false;
+    emitter.pause = () => {};
+    return emitter;
+  };
+
+  // 1. Aborted mid-body settles and detaches all listeners
+  const abortedReq = makeFakeReq();
+  const abortedPromise = readJsonBody(abortedReq as unknown as http.IncomingMessage, 1024);
+  abortedReq.emit("data", Buffer.from('{"partial":'));
+  abortedReq.aborted = true;
+  abortedReq.emit("aborted");
+  const abortedResult = await abortedPromise;
+  assert.equal(abortedResult.ok, false);
+  if (!abortedResult.ok) {
+    assert.equal(abortedResult.status, 400);
+    assert.equal(abortedResult.closeConnection, true);
+  }
+  for (const event of ["data", "end", "error", "aborted", "close"]) {
+    assert.equal(abortedReq.listenerCount(event), 0, `Listener leaked for "${event}"`);
+  }
+
+  // 2. Premature close (complete === false, no end event) settles and detaches all listeners
+  const closedReq = makeFakeReq();
+  const closedPromise = readJsonBody(closedReq as unknown as http.IncomingMessage, 1024);
+  closedReq.emit("data", Buffer.from('{"half":1'));
+  closedReq.emit("close");
+  const closedResult = await closedPromise;
+  assert.equal(closedResult.ok, false);
+  if (!closedResult.ok) {
+    assert.equal(closedResult.status, 400);
+    assert.equal(closedResult.closeConnection, true);
+  }
+  for (const event of ["data", "end", "error", "aborted", "close"]) {
+    assert.equal(closedReq.listenerCount(event), 0, `Listener leaked for "${event}"`);
+  }
+
+  // 3. End-to-end dropped TCP connection mid-POST does not wedge the HTTP MCP server
+  const config = await createTestConfig();
+  const handle = await startHttpMcpServer({
+    host: "127.0.0.1",
+    port: 0,
+    authToken: "",
+    config
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const socket = net.connect({ host: "127.0.0.1", port: handle.port }, () => {
+        socket.write(
+          "POST /mcp HTTP/1.1\r\n" +
+            "Host: 127.0.0.1\r\n" +
+            "Content-Type: application/json\r\n" +
+            "Content-Length: 500\r\n\r\n" +
+            '{"jsonrpc":"2.0","id":1,"partial":'
+        );
+        setTimeout(() => {
+          socket.destroy();
+          resolve();
+        }, 20);
+      });
+      socket.once("error", reject);
+    });
+
+    const healthRes = await fetch(handle.healthUrl);
+    assert.equal(healthRes.status, 200);
+  } finally {
+    await handle.close();
   }
 });

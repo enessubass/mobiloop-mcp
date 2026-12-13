@@ -37,7 +37,10 @@ const VALID_LOCATOR_STRATEGIES: readonly LocatorStrategy[] = [
   "text",
   "class name",
   "android uiautomator",
-  "ios predicate string"
+  "ios predicate string",
+  "-ios class chain",
+  "css selector",
+  "-android viewtag"
 ];
 
 const PERMISSION_DISMISS_TEXTS = [

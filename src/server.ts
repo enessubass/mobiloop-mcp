@@ -23,6 +23,7 @@ import { enforceToolSecurityPolicy } from "./utils/security-policy.js";
 import {
   attachToolPolicies,
   describeToolWithPolicy,
+  enforceExecutionModePolicy,
   filterToolsByProfile,
   toolAnnotationsForPolicy
 } from "./utils/tool-policy.js";
@@ -264,7 +265,13 @@ export async function createMcpServer(
       const input = request.params.arguments ?? {};
       enforceExecutionModePolicy(tool, config);
       enforceToolSecurityPolicy(tool, input, config);
-      if (config.requireApproval && tool.policy?.requiresApproval && !hasApprovalPayload(input)) {
+      const requireSignedApproval = Boolean(process.env.MOBILOOP_APPROVAL_SECRET?.trim());
+      if (
+        config.requireApproval &&
+        tool.policy?.requiresApproval &&
+        !hasApprovalPayload(input) &&
+        !requireSignedApproval
+      ) {
         const elicitationCaps = server.getClientCapabilities()?.elicitation;
         const supportsElicitation = Boolean(
           elicitationCaps &&
@@ -373,20 +380,6 @@ export function runAndExitOnError(name: string, tools: McpTool[]): void {
     );
     process.exit(1);
   });
-}
-
-function enforceExecutionModePolicy(tool: McpTool, config: ServerConfig): void {
-  const executionMode = config.executionMode ?? "interactive";
-  if (executionMode === "ci" && tool.policy?.allowedInCi === false) {
-    throw new Error(
-      `Tool "${tool.name}" is blocked by policy in executionMode "ci" (allowedInCi is false).`
-    );
-  }
-  if (executionMode === "interactive" && tool.policy?.allowedInInteractive === false) {
-    throw new Error(
-      `Tool "${tool.name}" is blocked by policy in executionMode "interactive" (allowedInInteractive is false).`
-    );
-  }
 }
 
 interface ListedResourceEntry {

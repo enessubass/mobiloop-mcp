@@ -11,7 +11,7 @@ import {
 } from "../utils/validation.js";
 import { artifactRoot, ensureArtifactsDir, writeArtifactText } from "../utils/artifacts.js";
 import { resolveWorkspacePathAllowArtifacts } from "../utils/path-guard.js";
-import { redactText } from "../utils/redaction.js";
+import { redactJsonValue, redactText } from "../utils/redaction.js";
 
 export type IterationOutcome = "passed" | "failed" | "other";
 
@@ -75,10 +75,11 @@ export function loopTools(): McpTool[] {
           retest: optionalString(args, "retest"),
           artifacts: optionalStringArray(args, "artifacts") ?? []
         };
+        const persistedRecord = config.redactArtifacts ? redactJsonValue(record) : record;
         const dir = await ensureArtifactsDir(config, "loop");
         const filePath = path.join(dir, "iterations.jsonl");
-        await fs.appendFile(filePath, `${JSON.stringify(record)}\n`, "utf8");
-        return jsonResponse({ recorded: true, filePath, record: record as never });
+        await fs.appendFile(filePath, `${JSON.stringify(persistedRecord)}\n`, "utf8");
+        return jsonResponse({ recorded: true, filePath, record: persistedRecord as never });
       }
     },
     {

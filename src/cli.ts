@@ -5,7 +5,11 @@ import { allTools } from "./tools/index.js";
 import { enforceToolApproval, stripApproval } from "./utils/approval.js";
 import { redactText, redactToolResponse } from "./utils/redaction.js";
 import { enforceToolSecurityPolicy } from "./utils/security-policy.js";
-import { describeToolWithPolicy } from "./utils/tool-policy.js";
+import {
+  describeToolWithPolicy,
+  enforceExecutionModePolicy,
+  filterToolsByProfile
+} from "./utils/tool-policy.js";
 import { runSetup } from "./setup.js";
 import { runDoctor } from "./doctor.js";
 import { runBootstrap } from "./bootstrap.js";
@@ -31,7 +35,7 @@ async function main(): Promise<void> {
 
   if (command === "list-tools") {
     const config = await loadConfig();
-    const tools = allTools(config.toolPolicies);
+    const tools = filterToolsByProfile(allTools(config.toolPolicies), config.toolProfile ?? "all");
     if (args.includes("--json")) {
       console.log(
         JSON.stringify(
@@ -56,10 +60,14 @@ async function main(): Promise<void> {
     const [toolName, rawJson = "{}", inputPath] = args;
     if (!toolName) throw new Error("Usage: mobiloop call <tool.name> '<json-args>'");
     const config = await loadConfig();
-    const tool = allTools(config.toolPolicies).find((entry) => entry.name === toolName);
+    const tool = filterToolsByProfile(
+      allTools(config.toolPolicies),
+      config.toolProfile ?? "all"
+    ).find((entry) => entry.name === toolName);
     if (!tool) throw new Error(`Unknown tool: ${toolName}`);
     if (rawJson === "--file" && !inputPath) throw new Error("--file requires a JSON input path");
     const input = JSON.parse(rawJson === "--file" ? await fs.readFile(inputPath, "utf8") : rawJson);
+    enforceExecutionModePolicy(tool, config);
     enforceToolSecurityPolicy(tool, input, config);
     enforceToolApproval(tool, input, config);
     const response = redactToolResponse(
@@ -81,14 +89,25 @@ async function main(): Promise<void> {
   if (command === "generate-scenarios") {
     const goal = args.join(" ").trim();
     const config = await loadConfig();
-    const tool = allTools(config.toolPolicies).find(
-      (entry) => entry.name === "flow.generate_test_scenarios"
-    );
+    const tool = filterToolsByProfile(
+      allTools(config.toolPolicies),
+      config.toolProfile ?? "all"
+    ).find((entry) => entry.name === "flow.generate_test_scenarios");
     if (!tool) throw new Error("flow.generate_test_scenarios is not registered");
+    const input = { goal: goal || undefined };
+    enforceExecutionModePolicy(tool, config);
+    enforceToolSecurityPolicy(tool, input, config);
+    enforceToolApproval(tool, input, config);
     const response = redactToolResponse(
-      await tool.handler({ goal: goal || undefined }, { config }),
+      await tool.handler(stripApproval(input), { config }),
       config.redactArtifacts
     );
+    if (response.isError) {
+      const message = response.content
+        .map((entry) => ("text" in entry ? entry.text : ""))
+        .join("\n");
+      throw new Error(message || "Tool returned an error");
+    }
     for (const entry of response.content) {
       if ("text" in entry) process.stdout.write(`${entry.text}\n`);
     }
@@ -235,6 +254,9 @@ Environment:
   MOBILOOP_WORKSPACE_ROOT=/absolute/path/to/mobile/app
   MOBILOOP_CONFIG=/absolute/path/to/mobiloop.config.json
   MOBILOOP_SECURITY_MODE=secure|trusted
+  MOBILOOP_TOOL_PROFILE=all|qa|android|ios|security|minimal
+  MOBILOOP_EXECUTION_MODE=interactive|ci
+  MOBILOOP_APPROVAL_SECRET=<hmac-secret>
   MOBILOOP_HTTP_TOKEN=<bearer-token>
   APPIUM_SERVER_URL=http://127.0.0.1:4723
 `);

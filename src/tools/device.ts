@@ -14,6 +14,7 @@ import {
 import { resolveWorkspacePath, resolveWorkspacePathAllowArtifacts } from "../utils/path-guard.js";
 import { runCommand, startDetachedCommand } from "../utils/shell.js";
 import { writeArtifactBuffer, writeArtifactText } from "../utils/artifacts.js";
+import { redactText } from "../utils/redaction.js";
 
 export function deviceTools(): McpTool[] {
   return [
@@ -130,7 +131,7 @@ export function deviceTools(): McpTool[] {
       ]),
       async handler(input, { config }) {
         const args = asObject(input);
-        const packageName = requireString(args, "packageName");
+        const packageName = validateAndroidPackageName(requireString(args, "packageName"));
         const serial = optionalString(args, "serial");
         const result = await runCommand(
           config.adbPath,
@@ -158,7 +159,7 @@ export function deviceTools(): McpTool[] {
       ]),
       async handler(input, { config }) {
         const args = asObject(input);
-        const packageName = requireString(args, "packageName");
+        const packageName = validateAndroidPackageName(requireString(args, "packageName"));
         const serial = optionalString(args, "serial");
         const result = await runCommand(
           config.adbPath,
@@ -189,8 +190,10 @@ export function deviceTools(): McpTool[] {
       ),
       async handler(input, { config }) {
         const args = asObject(input);
-        const packageName = requireString(args, "packageName");
-        const permissions = optionalStringArray(args, "permissions") ?? [];
+        const packageName = validateAndroidPackageName(requireString(args, "packageName"));
+        const permissions = (optionalStringArray(args, "permissions") ?? []).map(
+          validateAndroidPermission
+        );
         const serial = optionalString(args, "serial");
         const results = [];
         for (const permission of permissions) {
@@ -274,7 +277,9 @@ export function deviceTools(): McpTool[] {
       async handler(input, { config }) {
         const args = asObject(input ?? {});
         const serial = optionalString(args, "serial");
-        const packageName = optionalString(args, "packageName");
+        const rawPackageName = optionalString(args, "packageName");
+        const packageName =
+          rawPackageName !== undefined ? validateAndroidPackageName(rawPackageName) : undefined;
         const clearAfter = optionalBoolean(args, "clearAfter") ?? false;
         const pid = packageName ? await pidOf(config, serial, packageName) : undefined;
         const logArgs = [...serialArgs(serial), "logcat", "-d", ...(pid ? ["--pid", pid] : [])];
@@ -302,12 +307,23 @@ export function deviceTools(): McpTool[] {
           }
         }
         const outputPath = optionalString(args, "outputPath");
-        const logPath = outputPath
-          ? resolveWorkspacePath(config, outputPath)
-          : await writeArtifactText(config, "logs", packageName ?? "logcat", "log", combinedLogs);
+        let logPath: string;
+        let bytes: number;
         if (outputPath) {
+          logPath = resolveWorkspacePath(config, outputPath);
+          const contentToWrite = config.redactArtifacts ? redactText(combinedLogs) : combinedLogs;
           await fs.mkdir(path.dirname(logPath), { recursive: true });
-          await fs.writeFile(logPath, combinedLogs, "utf8");
+          await fs.writeFile(logPath, contentToWrite, "utf8");
+          bytes = contentToWrite.length;
+        } else {
+          logPath = await writeArtifactText(
+            config,
+            "logs",
+            packageName ?? "logcat",
+            "log",
+            combinedLogs
+          );
+          bytes = combinedLogs.length;
         }
         if (clearAfter) {
           await runCommand(config.adbPath, [...serialArgs(serial), "logcat", "-c"], {
@@ -322,7 +338,7 @@ export function deviceTools(): McpTool[] {
           pid,
           logPath,
           exitCode: result.exitCode,
-          bytes: combinedLogs.length
+          bytes
         });
       }
     },
@@ -356,10 +372,9 @@ export function deviceTools(): McpTool[] {
       async handler(input, { config }) {
         const args = asObject(input);
         const url = validateDeepLinkUrl(requireString(args, "url"));
-        const packageName = optionalString(args, "packageName");
-        if (packageName !== undefined && !/^[A-Za-z0-9._-]+$/.test(packageName)) {
-          throw new Error(`Invalid packageName: ${packageName}`);
-        }
+        const rawPackageName = optionalString(args, "packageName");
+        const packageName =
+          rawPackageName !== undefined ? validateAndroidPackageName(rawPackageName) : undefined;
         const serial = optionalString(args, "serial");
         const adbArgs = [
           ...serialArgs(serial),
@@ -370,7 +385,7 @@ export function deviceTools(): McpTool[] {
           "-a",
           "android.intent.action.VIEW",
           "-d",
-          url,
+          `'${url}'`,
           ...(packageName ? [packageName] : [])
         ];
         const result = await runCommand(config.adbPath, adbArgs, {
@@ -466,8 +481,10 @@ export function deviceTools(): McpTool[] {
       ),
       async handler(input, { config }) {
         const args = asObject(input);
-        const packageName = requireString(args, "packageName");
-        const activity = optionalString(args, "activity");
+        const packageName = validateAndroidPackageName(requireString(args, "packageName"));
+        const rawActivity = optionalString(args, "activity");
+        const activity =
+          rawActivity !== undefined ? validateAndroidActivity(rawActivity) : undefined;
         const serial = optionalString(args, "serial");
         const adbArgs = activity
           ? [...serialArgs(serial), "shell", "am", "start", "-n", `${packageName}/${activity}`]
@@ -506,7 +523,7 @@ export function deviceTools(): McpTool[] {
       ),
       async handler(input, { config }) {
         const args = asObject(input);
-        const packageName = requireString(args, "packageName");
+        const packageName = validateAndroidPackageName(requireString(args, "packageName"));
         const serial = optionalString(args, "serial");
         const result = await runCommand(
           config.adbPath,
@@ -544,6 +561,27 @@ function requireCoordinate(
   const value = optionalNumber(args, key);
   if (value === undefined || !Number.isFinite(value) || value < min || value > max) {
     throw new Error(`${key} must be a finite number between ${min} and ${max}`);
+  }
+  return value;
+}
+
+function validateAndroidPackageName(value: string): string {
+  if (!/^[A-Za-z][A-Za-z0-9_.]*$/.test(value)) {
+    throw new Error(`Invalid packageName: ${value}`);
+  }
+  return value;
+}
+
+function validateAndroidActivity(value: string): string {
+  if (value.includes("..") || !/^[A-Za-z0-9_.$/]+$/.test(value)) {
+    throw new Error(`Invalid activity: ${value}`);
+  }
+  return value;
+}
+
+function validateAndroidPermission(value: string): string {
+  if (!/^[A-Za-z][A-Za-z0-9_.]*$/.test(value)) {
+    throw new Error(`Invalid permission: ${value}`);
   }
   return value;
 }
@@ -666,6 +704,7 @@ async function pidOf(
       allowFailure: true
     }
   );
+  if (result.exitCode !== 0) return undefined;
   const pid = result.stdout.trim().split(/\s+/)[0];
-  return pid || undefined;
+  return pid && /^\d+$/.test(pid) ? pid : undefined;
 }

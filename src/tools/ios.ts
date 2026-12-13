@@ -122,7 +122,9 @@ export function iosTools(): McpTool[] {
         }
         const configuration = optionalString(args, "configuration") ?? "Debug";
         const sdk = optionalString(args, "sdk") ?? "iphonesimulator";
-        const destination = optionalString(args, "destination") ?? "generic/platform=iOS Simulator";
+        const defaultDestination =
+          sdk === "iphoneos" ? "generic/platform=iOS" : "generic/platform=iOS Simulator";
+        const destination = optionalString(args, "destination") ?? defaultDestination;
         const buildSettings = optionalObject(args, "buildSettings") ?? {};
         const xcodebuildArgs = optionalStringArray(args, "xcodebuildArgs") ?? [];
         const derivedDataPath = optionalString(args, "derivedDataPath")

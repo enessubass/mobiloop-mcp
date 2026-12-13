@@ -133,7 +133,7 @@ test("Android device parity tools execute expected emulator and adb commands wit
         "-a",
         "android.intent.action.VIEW",
         "-d",
-        "myapp://checkout?item=42&source=push",
+        "'myapp://checkout?item=42&source=push'",
         "com.demo.app"
       ],
       [
@@ -144,7 +144,7 @@ test("Android device parity tools execute expected emulator and adb commands wit
         "-a",
         "android.intent.action.VIEW",
         "-d",
-        "https://example.com/open"
+        "'https://example.com/open'"
       ],
       ["-s", "emulator-5554", "reverse", "tcp:8081", "tcp:8081"],
       ["-s", "emulator-5554", "emu", "geo", "fix", "28.9784", "41.0082"],
@@ -162,6 +162,125 @@ test("Android device parity tools execute expected emulator and adb commands wit
       ["-s", "emulator-5554", "shell", "am", "start", "-n", "com.demo.app/.MainActivity"],
       ["-s", "emulator-5554", "shell", "am", "force-stop", "com.demo.app"]
     ]);
+  } finally {
+    await fs.rm(binDir, { recursive: true, force: true });
+  }
+});
+
+test("device tools quote &/# deep links, reject unsafe Android identifiers, and redact pull_logs outputPath", async () => {
+  const binDir = await fs.mkdtemp(path.join(os.tmpdir(), "mobiloop-mock-device-safety-"));
+  try {
+    const adb = await createArgRecorder(
+      binDir,
+      "adb",
+      `
+if (args.includes("pidof")) {
+  process.stdout.write("error: device offline\\n");
+  process.exit(1);
+}
+if (args.includes("logcat") && args.includes("-b")) {
+  process.stdout.write("E/Crash: Authorization: Bearer secret-crash-token-123\\n");
+  process.exit(0);
+}
+if (args.includes("logcat")) {
+  process.stdout.write("I/App: Authorization: Bearer secret-main-token-999 user=qa@example.com\\n");
+  process.exit(0);
+}
+process.stdout.write("OK\\n");
+`
+    );
+    const config = await createTestConfig({
+      adbPath: adb.binPath,
+      redactArtifacts: true
+    });
+    const tools = new Map(deviceTools().map((tool) => [tool.name, tool]));
+
+    // Deep link with & and # is single-quoted for /system/bin/sh
+    const oauthUrl = "myapp://oauth/callback?code=abc123&state=xyz#section";
+    await tools.get("device.open_deep_link")!.handler(
+      {
+        url: oauthUrl,
+        packageName: "com.demo.app",
+        serial: "R5CT123456"
+      },
+      { config }
+    );
+
+    // Reject shell metacharacters in packageName, activity, and permission
+    await assert.rejects(
+      tools.get("device.clear_app_data")!.handler({ packageName: "com.demo;rm -rf /" }, { config }),
+      /Invalid packageName/
+    );
+    await assert.rejects(
+      tools.get("device.uninstall_app")!.handler({ packageName: "com.demo$(id)" }, { config }),
+      /Invalid packageName/
+    );
+    await assert.rejects(
+      tools.get("device.stop_app")!.handler({ packageName: "com.demo && id" }, { config }),
+      /Invalid packageName/
+    );
+    await assert.rejects(
+      tools.get("device.pull_logs")!.handler({ packageName: "com.demo|cat" }, { config }),
+      /Invalid packageName/
+    );
+    await assert.rejects(
+      tools
+        .get("device.launch_app")!
+        .handler({ packageName: "com.demo.app", activity: ".Main;id" }, { config }),
+      /Invalid activity/
+    );
+    await assert.rejects(
+      tools
+        .get("device.launch_app")!
+        .handler({ packageName: "com.demo.app", activity: "..MainActivity" }, { config }),
+      /Invalid activity/
+    );
+    await assert.rejects(
+      tools.get("device.grant_permissions")!.handler(
+        {
+          packageName: "com.demo.app",
+          permissions: ["android.permission.CAMERA;touch /tmp/pwn"]
+        },
+        { config }
+      ),
+      /Invalid permission/
+    );
+
+    // pull_logs ignores non-zero pidof output and redacts Bearer tokens in outputPath
+    const pullRes = await tools.get("device.pull_logs")!.handler(
+      {
+        packageName: "com.demo.app",
+        outputPath: "logs/redacted-output.log"
+      },
+      { config }
+    );
+    const pullJson = JSON.parse((pullRes.content[0] as { text: string }).text);
+    assert.equal(pullJson.pid, undefined);
+    const written = await fs.readFile(pullJson.logPath, "utf8");
+    assert.ok(written.includes("Bearer [REDACTED_TOKEN]"));
+    assert.ok(written.includes("[REDACTED_EMAIL]"));
+    assert.ok(!written.includes("secret-main-token-999"));
+    assert.ok(!written.includes("secret-crash-token-123"));
+    assert.ok(!written.includes("qa@example.com"));
+
+    const calls = await adb.readCalls();
+    assert.deepEqual(calls[0], [
+      "-s",
+      "R5CT123456",
+      "shell",
+      "am",
+      "start",
+      "-W",
+      "-a",
+      "android.intent.action.VIEW",
+      "-d",
+      `'${oauthUrl}'`,
+      "com.demo.app"
+    ]);
+    // Verify logcat -d did not pass "--pid" when pidof failed
+    const mainLogcatCall = calls.find((call) => call.includes("logcat") && !call.includes("-b"));
+    assert.ok(mainLogcatCall);
+    assert.equal(mainLogcatCall.includes("--pid"), false);
   } finally {
     await fs.rm(binDir, { recursive: true, force: true });
   }
@@ -319,6 +438,44 @@ test("ios.list_physical_devices returns structured unavailable info when devicec
     assert.deepEqual(json.devices, []);
     assert.equal(json.exitCode, 72);
     assert.match(json.stderr, /devicectl/);
+  } finally {
+    await fs.rm(binDir, { recursive: true, force: true });
+  }
+});
+
+test("ios.build_app defaults destination to generic/platform=iOS for iphoneos SDK and iOS Simulator otherwise", async () => {
+  const binDir = await fs.mkdtemp(path.join(os.tmpdir(), "mobiloop-mock-xcodebuild-"));
+  try {
+    const xcodebuild = await createArgRecorder(
+      binDir,
+      "xcodebuild",
+      `process.stdout.write("** BUILD SUCCEEDED **\\n");`
+    );
+    const config = await createTestConfig({ xcodebuildPath: xcodebuild.binPath });
+    const projPath = path.join(config.workspaceRoot, "Demo.xcodeproj");
+    await fs.mkdir(projPath, { recursive: true });
+    const buildTool = iosTools().find((entry) => entry.name === "ios.build_app")!;
+
+    const deviceRes = await buildTool.handler(
+      { project: "Demo.xcodeproj", scheme: "Demo", sdk: "iphoneos" },
+      { config }
+    );
+    const deviceJson = JSON.parse((deviceRes.content[0] as { text: string }).text);
+    assert.equal(deviceJson.sdk, "iphoneos");
+    assert.equal(deviceJson.destination, "generic/platform=iOS");
+
+    const simRes = await buildTool.handler(
+      { project: "Demo.xcodeproj", scheme: "Demo" },
+      { config }
+    );
+    const simJson = JSON.parse((simRes.content[0] as { text: string }).text);
+    assert.equal(simJson.sdk, "iphonesimulator");
+    assert.equal(simJson.destination, "generic/platform=iOS Simulator");
+
+    const calls = await xcodebuild.readCalls();
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0][calls[0].indexOf("-destination") + 1], "generic/platform=iOS");
+    assert.equal(calls[1][calls[1].indexOf("-destination") + 1], "generic/platform=iOS Simulator");
   } finally {
     await fs.rm(binDir, { recursive: true, force: true });
   }

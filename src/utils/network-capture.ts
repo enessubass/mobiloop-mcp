@@ -20,6 +20,7 @@ const HOP_BY_HOP_REQUEST_HEADERS = new Set([
   "keep-alive",
   "transfer-encoding",
   "content-length",
+  "accept-encoding",
   "proxy-authenticate",
   "proxy-authorization",
   "te",
@@ -131,16 +132,22 @@ export async function startNetworkCapture(
   const sessionHolder: { current?: InternalCaptureSession } = {};
 
   const server = http.createServer((req, res) => {
+    res.on("error", () => {
+      // Ignore client disconnect errors (EPIPE/ECONNRESET) so they never crash the MCP server.
+    });
     const active = sessionHolder.current;
     if (!active) {
-      res.statusCode = 503;
-      res.end("Capture session initializing");
+      if (!res.writableEnded && !res.destroyed) {
+        res.statusCode = 503;
+        res.end("Capture session initializing");
+      }
       return;
     }
     void handleProxyRequest(req, res, active, config);
   });
 
   const boundPort = await listenOnLoopback(server, requestedPort);
+  server.unref();
   const listenUrl = `http://127.0.0.1:${boundPort}`;
 
   const closeServer = async (): Promise<void> => {
@@ -332,7 +339,7 @@ async function handleProxyRequest(
       truncated: false,
       error: maybeRedact(errorMessage, shouldRedact)
     });
-    if (!res.headersSent) {
+    if (!res.headersSent && !res.writableEnded && !res.destroyed) {
       res.statusCode = 400;
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify({ error: "Failed to read request body" }));
@@ -360,9 +367,11 @@ async function handleProxyRequest(
       truncated: true,
       error: errorMessage
     });
-    res.statusCode = 413;
-    res.setHeader("content-type", "application/json");
-    res.end(JSON.stringify({ error: errorMessage }));
+    if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+      res.statusCode = 413;
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ error: errorMessage }));
+    }
     return;
   }
 
@@ -420,11 +429,11 @@ async function handleProxyRequest(
       error: maybeRedact(errorMessage, shouldRedact)
     });
 
-    if (!res.headersSent) {
+    if (!res.headersSent && !res.writableEnded && !res.destroyed) {
       res.statusCode = 502;
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify({ error: "Upstream request failed", detail: errorMessage }));
-    } else if (!res.writableEnded) {
+    } else if (!res.writableEnded && !res.destroyed) {
       res.end();
     }
   }
@@ -541,6 +550,7 @@ function buildForwardRequestHeaders(headers: http.IncomingHttpHeaders): Headers 
 }
 
 function writeUpstreamHeadersToResponse(upstreamResponse: Response, res: ServerResponse): void {
+  if (res.headersSent || res.writableEnded || res.destroyed) return;
   res.statusCode = upstreamResponse.status;
   const connectionTokens = parseConnectionHeaderTokens(
     upstreamResponse.headers.get("connection") ?? undefined
@@ -571,12 +581,41 @@ async function readIncomingBody(
   req: IncomingMessage,
   maxBytes: number
 ): Promise<{ buffer: Buffer; exceededLimit: boolean }> {
+  if (req.aborted || (req.destroyed && !req.complete)) {
+    throw new Error("Client aborted request body");
+  }
+
   return new Promise<{ buffer: Buffer; exceededLimit: boolean }>((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
     let exceededLimit = false;
+    let settled = false;
+    let ended = false;
 
-    req.on("data", (chunk: Buffer | string) => {
+    const cleanup = (): void => {
+      req.off("data", onData);
+      req.off("end", onEnd);
+      req.off("error", onError);
+      req.off("aborted", onAborted);
+      req.off("close", onClose);
+    };
+
+    const finishResolve = (value: { buffer: Buffer; exceededLimit: boolean }): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(value);
+    };
+
+    const finishReject = (error: Error): void => {
+      if (settled) return;
+      settled = true;
+      chunks.length = 0;
+      cleanup();
+      reject(error);
+    };
+
+    const onData = (chunk: Buffer | string): void => {
       const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
       total += buf.length;
       if (total > maxBytes) {
@@ -584,18 +623,35 @@ async function readIncomingBody(
         return;
       }
       chunks.push(buf);
-    });
+    };
 
-    req.on("end", () => {
-      resolve({
+    const onEnd = (): void => {
+      ended = true;
+      finishResolve({
         buffer: Buffer.concat(chunks),
         exceededLimit
       });
-    });
+    };
 
-    req.on("error", (error) => {
-      reject(error);
-    });
+    const onError = (error: Error): void => {
+      finishReject(error);
+    };
+
+    const onAborted = (): void => {
+      finishReject(new Error("Client aborted request body"));
+    };
+
+    const onClose = (): void => {
+      if (!req.complete && !ended) {
+        finishReject(new Error("Client closed connection before request body completed"));
+      }
+    };
+
+    req.on("data", onData);
+    req.on("end", onEnd);
+    req.on("error", onError);
+    req.once("aborted", onAborted);
+    req.once("close", onClose);
   });
 }
 
@@ -634,8 +690,12 @@ async function forwardUpstreamBodyAndCapturePreview(
         truncated = true;
       }
 
-      if (!res.writableEnded && !res.destroyed) {
-        res.write(chunk);
+      if (!res.writableEnded && !res.destroyed && !res.writableFinished) {
+        try {
+          res.write(chunk);
+        } catch {
+          // Ignore write errors if the client disconnected mid-stream.
+        }
       }
     }
   } finally {

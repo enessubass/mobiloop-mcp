@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { ciTools } from "../src/tools/ci.js";
 import { allTools } from "../src/tools/index.js";
 import {
+  MINIMAL_PROFILE_TOOLS,
   attachToolPolicies,
   describeToolWithPolicy,
+  enforceExecutionModePolicy,
   filterToolsByProfile,
   policyForTool,
   toolAnnotationsForPolicy
@@ -448,4 +452,112 @@ test("Wave 4 tool policy registry and profile filtering classify dev-session too
       );
     }
   }
+});
+
+test("MINIMAL_PROFILE_TOOLS and all filterToolsByProfile outputs only reference registered tools", () => {
+  const tools = allTools();
+  const registeredNames = new Set(tools.map((tool) => tool.name));
+
+  for (const name of MINIMAL_PROFILE_TOOLS) {
+    assert.ok(
+      registeredNames.has(name),
+      `MINIMAL_PROFILE_TOOLS contains unregistered tool name: ${name}`
+    );
+  }
+
+  for (const profile of ["all", "qa", "android", "ios", "security", "minimal"] as const) {
+    const filtered = filterToolsByProfile(tools, profile);
+    assert.ok(filtered.length > 0, `Profile "${profile}" should expose at least one tool`);
+    for (const tool of filtered) {
+      assert.ok(
+        registeredNames.has(tool.name),
+        `Profile "${profile}" returned unregistered tool: ${tool.name}`
+      );
+    }
+  }
+
+  const minimalNames = new Set(filterToolsByProfile(tools, "minimal").map((tool) => tool.name));
+  assert.equal(minimalNames.size, MINIMAL_PROFILE_TOOLS.size);
+  assert.ok(minimalNames.has("appium.delete_session"));
+  assert.ok(minimalNames.has("appium.tap_by_text"));
+  assert.ok(minimalNames.has("appium.tap_by_accessibility_id"));
+  assert.ok(minimalNames.has("appium.tap_by_resource_id"));
+  assert.equal(minimalNames.has("appium.close_session"), false);
+  assert.equal(minimalNames.has("appium.tap"), false);
+});
+
+test("CLI list-tools, call, and generate-scenarios enforce toolProfile and executionMode parity", async () => {
+  const config = await createTestConfig();
+  const clearTool = allTools().find((tool) => tool.name === "device.clear_app_data")!;
+  assert.throws(
+    () => enforceExecutionModePolicy(clearTool, { ...config, executionMode: "ci" }),
+    /executionMode "ci"/
+  );
+
+  const currentFile = fileURLToPath(import.meta.url);
+  const isTs = currentFile.endsWith(".ts");
+  const cliEntry = path.resolve(
+    path.dirname(currentFile),
+    isTs ? "../src/cli.ts" : "../src/cli.js"
+  );
+
+  const runCli = (cliCommandArgs: string[], envOverrides: Record<string, string>) =>
+    new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        [...(isTs ? process.execArgv : []), cliEntry, ...cliCommandArgs],
+        {
+          env: {
+            ...process.env,
+            MOBILOOP_WORKSPACE_ROOT: config.workspaceRoot,
+            ...envOverrides
+          },
+          stdio: ["ignore", "pipe", "pipe"]
+        }
+      );
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (chunk: Buffer) => {
+        stdout += chunk.toString("utf8");
+      });
+      child.stderr.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString("utf8");
+      });
+      child.once("error", reject);
+      child.once("exit", (code) => resolve({ code, stdout, stderr }));
+    });
+
+  // 1. list-tools respects MOBILOOP_TOOL_PROFILE=minimal
+  const listed = await runCli(["list-tools", "--json"], {
+    MOBILOOP_TOOL_PROFILE: "minimal"
+  });
+  assert.equal(listed.code, 0, listed.stderr);
+  const listedTools = JSON.parse(listed.stdout) as Array<{ name: string }>;
+  const expectedMinimal = filterToolsByProfile(allTools(), "minimal")
+    .map((t) => t.name)
+    .sort();
+  assert.deepEqual(listedTools.map((t) => t.name).sort(), expectedMinimal);
+
+  // 2. call rejects tools excluded by MOBILOOP_TOOL_PROFILE
+  const blockedByProfile = await runCli(["call", "device.start_emulator", "{}"], {
+    MOBILOOP_TOOL_PROFILE: "security"
+  });
+  assert.equal(blockedByProfile.code, 1);
+  assert.match(blockedByProfile.stderr, /Unknown tool: device\.start_emulator/);
+
+  // 3. call enforces MOBILOOP_EXECUTION_MODE=ci before running handler
+  const blockedByCi = await runCli(["call", "device.clear_app_data", "{}"], {
+    MOBILOOP_EXECUTION_MODE: "ci",
+    MOBILOOP_SECURITY_MODE: "trusted",
+    MOBILOOP_REQUIRE_APPROVAL: "false"
+  });
+  assert.equal(blockedByCi.code, 1);
+  assert.match(blockedByCi.stderr, /executionMode "ci"/);
+
+  // 4. generate-scenarios respects MOBILOOP_TOOL_PROFILE (excluded in minimal profile)
+  const scenariosBlocked = await runCli(["generate-scenarios", "login"], {
+    MOBILOOP_TOOL_PROFILE: "minimal"
+  });
+  assert.equal(scenariosBlocked.code, 1);
+  assert.match(scenariosBlocked.stderr, /flow\.generate_test_scenarios is not registered/);
 });

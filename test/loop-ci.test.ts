@@ -209,3 +209,31 @@ test("ci.collect_artifact_manifest computes totalBytes and byGroup counts", asyn
   assert.deepEqual(manifest.byGroup, { logs: 2, security: 1, root: 1 });
   assert.equal(manifest.files.length, 4);
 });
+
+test("loop.record_iteration redacts Bearer tokens and emails on disk when redactArtifacts is true", async () => {
+  const config = await createTestConfig({ redactArtifacts: true });
+  const tool = loopTools().find((entry) => entry.name === "loop.record_iteration")!;
+
+  const res = parseJson(
+    await tool.handler(
+      {
+        iteration: 1,
+        goal: "oauth-login for qa.user@example.com",
+        build: "android-debug",
+        device: "pixel-8",
+        test_result: "failed",
+        failure: "401 Unauthorized with Authorization: Bearer super-secret-jwt-token-42",
+        root_cause: "Expired token for qa.user@example.com",
+        fix: "Refresh Bearer another-secret-999 before retry"
+      },
+      { config }
+    )
+  );
+
+  const rawJsonl = await fs.readFile(res.filePath, "utf8");
+  assert.ok(rawJsonl.includes("Bearer [REDACTED_TOKEN]"));
+  assert.ok(rawJsonl.includes("[REDACTED_EMAIL]"));
+  assert.ok(!rawJsonl.includes("super-secret-jwt-token-42"));
+  assert.ok(!rawJsonl.includes("another-secret-999"));
+  assert.ok(!rawJsonl.includes("qa.user@example.com"));
+});

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import http, { IncomingMessage, Server, ServerResponse } from "node:http";
+import net from "node:net";
 import test from "node:test";
 import { verifyTools } from "../src/tools/verify.js";
 import { CapturedExchange, stopAllNetworkCaptures } from "../src/utils/network-capture.js";
@@ -372,6 +373,113 @@ test("network capture truncates oversized response body previews at 256 KiB whil
     assert.equal(assertion.passed, true);
     assert.equal(assertion.matches[0].truncated, true);
     assert.equal(Buffer.byteLength(assertion.matches[0].responseBodyPreview, "utf8"), 256 * 1024);
+  } finally {
+    await stopAllNetworkCaptures();
+    await upstream.close();
+  }
+});
+
+test("network capture strips Accept-Encoding when forwarding to upstream and survives client aborts", async () => {
+  const upstreamAcceptEncodings: Array<string | string[] | undefined> = [];
+  const upstream = await startMockUpstream((req, res) => {
+    upstreamAcceptEncodings.push(req.headers["accept-encoding"]);
+    if (req.url === "/slow-stream") {
+      res.statusCode = 200;
+      res.setHeader("content-type", "text/plain");
+      res.write("chunk-1-");
+      setTimeout(() => {
+        if (!res.writableEnded && !res.destroyed) {
+          res.write("chunk-2-");
+          res.end("chunk-3");
+        }
+      }, 40);
+      return;
+    }
+    res.statusCode = 200;
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ ok: true }));
+  });
+
+  const config = await createTestConfig({
+    apiAllowlist: ["http://127.0.0.1:*"]
+  });
+  const startTool = verifyTools().find((tool) => tool.name === "verify.start_network_capture")!;
+
+  try {
+    const started = parseJsonResponse<{ captureId: string; listenUrl: string; port: number }>(
+      await startTool.handler({ targetOrigin: upstream.origin }, { config })
+    );
+
+    // 1. Send a raw HTTP request with a custom Accept-Encoding header (zstd, x-custom)
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: "127.0.0.1",
+          port: started.port,
+          path: "/encoding-check",
+          method: "GET",
+          headers: {
+            "Accept-Encoding": "zstd, x-custom-encoding"
+          }
+        },
+        (res) => {
+          res.resume();
+          res.once("end", () => resolve(res.statusCode ?? 0));
+        }
+      );
+      req.once("error", reject);
+      req.end();
+    });
+    assert.equal(status, 200);
+    assert.equal(upstreamAcceptEncodings.length, 1);
+    const forwardedEncoding = String(upstreamAcceptEncodings[0] ?? "");
+    assert.equal(forwardedEncoding.includes("zstd"), false);
+    assert.equal(forwardedEncoding.includes("x-custom-encoding"), false);
+
+    // 2. Drop a client TCP connection mid-POST body (must not hang or crash proxy)
+    await new Promise<void>((resolve, reject) => {
+      const socket = net.connect({ host: "127.0.0.1", port: started.port }, () => {
+        socket.write(
+          "POST /aborted-upload HTTP/1.1\r\n" +
+            "Host: 127.0.0.1\r\n" +
+            "Content-Length: 1000\r\n\r\n" +
+            "partial-body"
+        );
+        setTimeout(() => {
+          socket.destroy();
+          resolve();
+        }, 20);
+      });
+      socket.once("error", reject);
+    });
+
+    // 3. Disconnect a client mid-stream while proxy is forwarding upstream chunks
+    await new Promise<void>((resolve) => {
+      const req = http.request(
+        {
+          hostname: "127.0.0.1",
+          port: started.port,
+          path: "/slow-stream",
+          method: "GET"
+        },
+        (res) => {
+          res.once("data", () => {
+            req.destroy();
+            resolve();
+          });
+        }
+      );
+      req.once("error", () => {
+        // Expected when destroying client request mid-stream
+      });
+      req.once("close", () => resolve());
+      req.end();
+    });
+
+    // Wait briefly for slow stream timer to finish, then confirm proxy is still healthy
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const afterRes = await fetch(`${started.listenUrl}/encoding-check`);
+    assert.equal(afterRes.status, 200);
   } finally {
     await stopAllNetworkCaptures();
     await upstream.close();

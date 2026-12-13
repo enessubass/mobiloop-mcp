@@ -1,10 +1,17 @@
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { approvalSchema } from "../schema.js";
-import { JsonObject, McpTool, ToolPolicy, ToolProfile, ToolRiskLevel } from "../types.js";
+import {
+  JsonObject,
+  McpTool,
+  ServerConfig,
+  ToolPolicy,
+  ToolProfile,
+  ToolRiskLevel
+} from "../types.js";
 
 type PolicyOverride = Partial<ToolPolicy>;
 
-const MINIMAL_PROFILE_TOOLS = new Set([
+export const MINIMAL_PROFILE_TOOLS: ReadonlySet<string> = new Set([
   "env.preflight",
   "build.detect_project",
   "code.read_file",
@@ -15,9 +22,11 @@ const MINIMAL_PROFILE_TOOLS = new Set([
   "ios.list_simulators",
   "ios.capture_screenshot",
   "appium.create_session",
-  "appium.close_session",
+  "appium.delete_session",
   "appium.observe_screen",
-  "appium.tap",
+  "appium.tap_by_text",
+  "appium.tap_by_accessibility_id",
+  "appium.tap_by_resource_id",
   "appium.type_text",
   "appium.wait_for_visible",
   "verify.assert_screen_contains_text",
@@ -111,6 +120,20 @@ export function toolAnnotationsForPolicy(policy?: ToolPolicy): ToolAnnotations {
 export function filterToolsByProfile(tools: McpTool[], profile: ToolProfile = "all"): McpTool[] {
   if (profile === "all") return tools;
   return tools.filter((tool) => matchesToolProfile(tool.name, profile));
+}
+
+export function enforceExecutionModePolicy(tool: McpTool, config: ServerConfig): void {
+  const executionMode = config.executionMode ?? "interactive";
+  if (executionMode === "ci" && tool.policy?.allowedInCi === false) {
+    throw new Error(
+      `Tool "${tool.name}" is blocked by policy in executionMode "ci" (allowedInCi is false).`
+    );
+  }
+  if (executionMode === "interactive" && tool.policy?.allowedInInteractive === false) {
+    throw new Error(
+      `Tool "${tool.name}" is blocked by policy in executionMode "interactive" (allowedInInteractive is false).`
+    );
+  }
 }
 
 function matchesToolProfile(toolName: string, profile: ToolProfile): boolean {

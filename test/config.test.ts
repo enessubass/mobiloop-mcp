@@ -234,6 +234,85 @@ test("loadConfig rejects an unrestricted API allowlist in secure mode", async ()
   }
 });
 
+test("loadConfig includes IPv6 loopback in default allowlist and supports MOBILOOP_TOOL_PROFILE", async () => {
+  const originalProfile = process.env.MOBILOOP_TOOL_PROFILE;
+  const originalConfig = process.env.MOBILOOP_CONFIG;
+  const originalMode = process.env.MOBILOOP_SECURITY_MODE;
+  delete process.env.MOBILOOP_CONFIG;
+  delete process.env.MOBILOOP_SECURITY_MODE;
+  delete process.env.MOBILOOP_TOOL_PROFILE;
+  try {
+    const defaults = await loadConfig();
+    assert.ok(defaults.apiAllowlist.includes("http://[::1]:*"));
+    assert.ok(defaults.appiumAllowlist.includes("http://[::1]:*"));
+    assert.equal(defaults.toolProfile, "all");
+
+    process.env.MOBILOOP_TOOL_PROFILE = "security";
+    const securityConfig = await loadConfig();
+    assert.equal(securityConfig.toolProfile, "security");
+
+    process.env.MOBILOOP_TOOL_PROFILE = "invalid-profile";
+    await assert.rejects(() => loadConfig(), /MOBILOOP_TOOL_PROFILE must be one of/);
+  } finally {
+    restoreEnv("MOBILOOP_TOOL_PROFILE", originalProfile);
+    restoreEnv("MOBILOOP_CONFIG", originalConfig);
+    restoreEnv("MOBILOOP_SECURITY_MODE", originalMode);
+  }
+});
+
+test("loadConfig supports executionMode and loads toolProfile/executionMode from trusted config with env precedence", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mobiloop-execmode-config-"));
+  const originalCwd = process.cwd();
+  const originalConfig = process.env.MOBILOOP_CONFIG;
+  const originalMode = process.env.MOBILOOP_SECURITY_MODE;
+  const originalProfile = process.env.MOBILOOP_TOOL_PROFILE;
+  const originalExecMode = process.env.MOBILOOP_EXECUTION_MODE;
+  const configPath = path.join(dir, "mobiloop.config.json");
+  await fs.writeFile(
+    configPath,
+    JSON.stringify({
+      workspaceRoot: dir,
+      securityMode: "trusted",
+      toolProfile: "qa",
+      executionMode: "ci"
+    }),
+    "utf8"
+  );
+  process.env.MOBILOOP_CONFIG = configPath;
+  delete process.env.MOBILOOP_SECURITY_MODE;
+  delete process.env.MOBILOOP_TOOL_PROFILE;
+  delete process.env.MOBILOOP_EXECUTION_MODE;
+  process.chdir(dir);
+  try {
+    const fromTrustedFile = await loadConfig();
+    assert.equal(fromTrustedFile.toolProfile, "qa");
+    assert.equal(fromTrustedFile.executionMode, "ci");
+
+    process.env.MOBILOOP_TOOL_PROFILE = "minimal";
+    process.env.MOBILOOP_EXECUTION_MODE = "interactive";
+    const envOverrides = await loadConfig();
+    assert.equal(envOverrides.toolProfile, "minimal");
+    assert.equal(envOverrides.executionMode, "interactive");
+
+    process.env.MOBILOOP_EXECUTION_MODE = "invalid-mode";
+    await assert.rejects(() => loadConfig(), /MOBILOOP_EXECUTION_MODE must be one of/);
+
+    // Secure mode keeps executionMode/toolProfile defaults unless host env vars specify them
+    delete process.env.MOBILOOP_TOOL_PROFILE;
+    delete process.env.MOBILOOP_EXECUTION_MODE;
+    process.env.MOBILOOP_SECURITY_MODE = "secure";
+    const secureConfig = await loadConfig();
+    assert.equal(secureConfig.toolProfile, "all");
+    assert.equal(secureConfig.executionMode, "interactive");
+  } finally {
+    process.chdir(originalCwd);
+    restoreEnv("MOBILOOP_CONFIG", originalConfig);
+    restoreEnv("MOBILOOP_SECURITY_MODE", originalMode);
+    restoreEnv("MOBILOOP_TOOL_PROFILE", originalProfile);
+    restoreEnv("MOBILOOP_EXECUTION_MODE", originalExecMode);
+  }
+});
+
 function restoreEnv(name: string, value: string | undefined): void {
   if (value === undefined) {
     delete process.env[name];

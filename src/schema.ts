@@ -35,10 +35,26 @@ export function locatorSchema(): JsonObject {
         "text",
         "class name",
         "android uiautomator",
-        "ios predicate string"
+        "ios predicate string",
+        "-ios class chain",
+        "css selector",
+        "-android viewtag"
       ]),
       value: stringSchema
     },
     ["strategy", "value"]
+  );
+}
+
+export function approvalSchema(): JsonObject {
+  return objectSchema(
+    {
+      approved: booleanSchema,
+      approvedBy: stringSchema,
+      reason: stringSchema,
+      expiresAt: stringSchema,
+      signature: stringSchema
+    },
+    ["approved", "approvedBy", "reason"]
   );
 }

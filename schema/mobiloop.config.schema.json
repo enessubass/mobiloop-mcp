@@ -96,6 +96,16 @@
       "type": "boolean",
       "description": "When true, text artifacts and command text output are redacted for common secrets and PII."
     },
+    "toolProfile": {
+      "type": "string",
+      "enum": ["all", "qa", "android", "ios", "security", "minimal"],
+      "description": "Optional tool profile narrowing the set of exposed MCP tools."
+    },
+    "executionMode": {
+      "type": "string",
+      "enum": ["interactive", "ci"],
+      "description": "Execution environment mode. In ci mode, tools with allowedInCi set to false are rejected."
+    },
     "toolPolicies": {
       "type": "object",
       "additionalProperties": {

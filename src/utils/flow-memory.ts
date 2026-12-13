@@ -6,6 +6,7 @@ import { ServerConfig } from "../types.js";
 import { Locator } from "./appium-client.js";
 import { artifactRoot, ensureArtifactsDir, writeArtifactText } from "./artifacts.js";
 import { resolveWorkspacePath, resolveWorkspacePathAllowArtifacts } from "./path-guard.js";
+import { collectProjectStringConstants, extractAstFlow, tokenizeSource } from "./source-ast.js";
 
 export interface FlowAction {
   tool: string;
@@ -51,6 +52,7 @@ export interface FlowRun {
 export interface CodeFlowAnalysis {
   generatedAt: string;
   framework: string;
+  parserMode?: "ast";
   scannedFiles: number;
   i18nCount: number;
   screens: Array<{ name: string; file: string; line: number; confidence: number }>;
@@ -470,6 +472,7 @@ export async function analyzeCodeFlow(
   const analysis: CodeFlowAnalysis = {
     generatedAt: new Date().toISOString(),
     framework,
+    parserMode: "ast",
     scannedFiles: collected.sourceFiles.length + collected.navXmlFiles.length,
     i18nCount: Object.keys(i18nStrings).length,
     screens: [],
@@ -482,21 +485,55 @@ export async function analyzeCodeFlow(
     ]
   };
 
+  // Pass 1: load source files and collect cross-file string constants
+  const loadedFiles: Array<{
+    relative: string;
+    relativeToScanRoot: string;
+    content: string;
+  }> = [];
   for (const filePath of collected.sourceFiles) {
-    const relative = toPosix(path.relative(config.workspaceRoot, filePath));
-    const relativeToScanRoot = toPosix(path.relative(scanRoot, filePath));
     const content = await fs.readFile(filePath, "utf8").catch(() => "");
     if (!content) continue;
-    const lineStarts = buildLineIndex(content);
-    const fileScreens: Array<{ name: string; line: number }> = [];
+    loadedFiles.push({
+      relative: toPosix(path.relative(config.workspaceRoot, filePath)),
+      relativeToScanRoot: toPosix(path.relative(scanRoot, filePath)),
+      content
+    });
+  }
 
-    detectScreensMultiline(content, lineStarts, relative, analysis, fileScreens);
-    detectExpoRouterFileRoute(content, relative, relativeToScanRoot, analysis, fileScreens);
-    fileScreens.sort((left, right) => left.line - right.line);
+  const globalSymbols = collectProjectStringConstants(
+    loadedFiles.map((entry) => ({ filePath: entry.relative, content: entry.content }))
+  );
 
-    detectRoutesMultiline(content, lineStarts, relative, analysis);
-    detectTransitionsMultiline(content, lineStarts, relative, analysis, fileScreens);
-    detectVisibleTextsMultiline(content, lineStarts, relative, analysis, i18nStrings);
+  // Pass 2: syntax-aware, comment-safe AST extraction with cross-file constant resolution
+  for (const entry of loadedFiles) {
+    const ast = extractAstFlow(entry.relative, entry.content, globalSymbols);
+    analysis.screens.push(...ast.screens);
+    analysis.routes.push(...ast.routes);
+    analysis.transitions.push(...ast.transitions);
+    analysis.visibleTexts.push(...ast.visibleTexts);
+
+    const fileScreens = ast.screens.map((screen) => ({ name: screen.name, line: screen.line }));
+    detectExpoRouterFileRoute(
+      entry.content,
+      entry.relative,
+      entry.relativeToScanRoot,
+      analysis,
+      fileScreens
+    );
+
+    if (Object.keys(i18nStrings).length > 0) {
+      for (const ref of ast.i18nReferences) {
+        const resolved = i18nStrings[ref.key]?.trim();
+        if (resolved && resolved.length >= 2 && resolved.length <= 120 && !/[{};]/.test(resolved)) {
+          analysis.visibleTexts.push({
+            text: resolved,
+            file: entry.relative,
+            line: ref.line
+          });
+        }
+      }
+    }
   }
 
   for (const xmlPath of collected.navXmlFiles) {
@@ -556,6 +593,7 @@ export function renderCodeFlowAnalysis(analysis: CodeFlowAnalysis): string {
     "",
     `Generated: ${analysis.generatedAt}`,
     `Framework: ${analysis.framework}`,
+    ...(analysis.parserMode ? [`Parser mode: ${analysis.parserMode}`] : []),
     `Scanned files: ${analysis.scannedFiles}`,
     `Resolved i18n strings: ${analysis.i18nCount ?? 0}`,
     "",
@@ -884,126 +922,6 @@ function lineNumberAt(lineStarts: number[], offset: number): number {
   return high + 1;
 }
 
-function extractBalancedBlock(
-  content: string,
-  openIndex: number,
-  openChar: string,
-  closeChar: string,
-  maxLength = 2500
-): string | undefined {
-  if (content[openIndex] !== openChar) return undefined;
-  let depth = 0;
-  let inSingle = false;
-  let inDouble = false;
-  let inBacktick = false;
-  let escaped = false;
-  const limit = Math.min(content.length, openIndex + maxLength);
-  for (let index = openIndex; index < limit; index += 1) {
-    const ch = content[index];
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (ch === "\\") {
-      escaped = true;
-      continue;
-    }
-    if (inSingle) {
-      if (ch === "'") inSingle = false;
-      continue;
-    }
-    if (inDouble) {
-      if (ch === '"') inDouble = false;
-      continue;
-    }
-    if (inBacktick) {
-      if (ch === "`") inBacktick = false;
-      continue;
-    }
-    if (ch === "'") {
-      inSingle = true;
-      continue;
-    }
-    if (ch === '"') {
-      inDouble = true;
-      continue;
-    }
-    if (ch === "`") {
-      inBacktick = true;
-      continue;
-    }
-    if (ch === openChar) depth += 1;
-    else if (ch === closeChar) {
-      depth -= 1;
-      if (depth === 0) return content.slice(openIndex + 1, index);
-    }
-  }
-  return content.slice(openIndex + 1, limit);
-}
-
-function detectScreensMultiline(
-  content: string,
-  lineStarts: number[],
-  file: string,
-  analysis: CodeFlowAnalysis,
-  fileScreens: Array<{ name: string; line: number }>
-): void {
-  const pushScreen = (name: string, offset: number, confidence: number): void => {
-    const line = lineNumberAt(lineStarts, offset);
-    analysis.screens.push({ name, file, line, confidence });
-    fileScreens.push({ name, line });
-  };
-
-  const patterns: Array<[RegExp, number]> = [
-    [
-      /\bclass\s+([A-Z][A-Za-z0-9_]*)\s+extends\s+(?:StatelessWidget|StatefulWidget|ConsumerWidget|ConsumerStatefulWidget|HookWidget|HookConsumerWidget)\b/g,
-      0.8
-    ],
-    [
-      /(?:export\s+(?:default\s+)?)?function\s+([A-Z][A-Za-z0-9_]*(?:Screen|Page|View))\s*\(/g,
-      0.78
-    ],
-    [/(?:^|\n)\s*(?:export\s+)?const\s+([A-Z][A-Za-z0-9_]*(?:Screen|Page|View))\s*[:=]/g, 0.75],
-    [/(?:fun|class)\s+([A-Z][A-Za-z0-9_]*(?:Screen|Activity|Fragment|View))\b/g, 0.78],
-    [
-      /@Composable[\s\S]{0,120}?\bfun\s+([A-Z][A-Za-z0-9_]*(?:Screen|Page|View|Dialog|Sheet))\s*\(/g,
-      0.85
-    ],
-    [/\bstruct\s+([A-Z][A-Za-z0-9_]*(?:View|Screen))\s*:\s*(?:[A-Za-z0-9_.,\s]*\b)?View\b/g, 0.8],
-    [
-      /\bclass\s+([A-Z][A-Za-z0-9_]*)\s*:\s*(?:[A-Za-z0-9_.,\s]*\b)?UI(?:View|TableView|CollectionView|Navigation|TabBar)Controller\b/g,
-      0.82
-    ]
-  ];
-
-  for (const [pattern, confidence] of patterns) {
-    for (const match of content.matchAll(pattern)) {
-      if (match[1] && match.index !== undefined) {
-        pushScreen(match[1], match.index, confidence);
-      }
-    }
-  }
-
-  // Flutter auto_route @RoutePage()
-  for (const match of content.matchAll(
-    /@RoutePage\s*(?:\(([^)]{0,200})\))?\s*(?:@[A-Za-z0-9_]+(?:\([^)]{0,120}\))?\s*)*class\s+([A-Z][A-Za-z0-9_]*)/g
-  )) {
-    const className = match[2];
-    if (!className || match.index === undefined) continue;
-    const line = lineNumberAt(lineStarts, match.index);
-    pushScreen(className, match.index, 0.88);
-    const nameArg = match[1]?.match(/name\s*:\s*['"]([^'"]+)['"]/)?.[1];
-    const routePath = nameArg ?? `/${slug(className.replace(/(?:Screen|Page|View)$/, ""))}`;
-    analysis.routes.push({
-      route: routePath,
-      target: className,
-      file,
-      line,
-      confidence: 0.82
-    });
-  }
-}
-
 function detectExpoRouterFileRoute(
   content: string,
   file: string,
@@ -1025,9 +943,31 @@ function detectExpoRouterFileRoute(
     route = route.slice(0, -"/index".length) || "/";
   }
 
-  const defaultExport =
-    content.match(/export\s+default\s+function\s+([A-Z][A-Za-z0-9_]*)/)?.[1] ??
-    content.match(/export\s+default\s+([A-Z][A-Za-z0-9_]*)\s*;?/)?.[1];
+  const tokens = tokenizeSource(content, path.extname(file));
+  let defaultExport: string | undefined;
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (
+      tokens[i].kind === "ident" &&
+      tokens[i].value === "export" &&
+      tokens[i + 1]?.kind === "ident" &&
+      tokens[i + 1]?.value === "default"
+    ) {
+      if (
+        tokens[i + 2]?.kind === "ident" &&
+        tokens[i + 2]?.value === "function" &&
+        tokens[i + 3]?.kind === "ident" &&
+        /^[A-Z]/.test(tokens[i + 3].value)
+      ) {
+        defaultExport = tokens[i + 3].value;
+        break;
+      }
+      if (tokens[i + 2]?.kind === "ident" && /^[A-Z]/.test(tokens[i + 2].value)) {
+        defaultExport = tokens[i + 2].value;
+        break;
+      }
+    }
+  }
+
   const derivedName =
     defaultExport ??
     `${leaf
@@ -1047,282 +987,6 @@ function detectExpoRouterFileRoute(
     line: 1,
     confidence: 0.88
   });
-}
-
-function detectRoutesMultiline(
-  content: string,
-  lineStarts: number[],
-  file: string,
-  analysis: CodeFlowAnalysis
-): void {
-  // 1. Key-value route maps (Flutter / JS)
-  for (const match of content.matchAll(
-    /['"]([^'"]+)['"]\s*:\s*(?:\([^)]{0,120}\)\s*=>\s*)?(?:const\s+)?([A-Z][A-Za-z0-9_]*)\s*\(/g
-  )) {
-    if (
-      match[1] &&
-      match[2] &&
-      match.index !== undefined &&
-      isLikelyRouteTarget(match[1], match[2], file)
-    ) {
-      analysis.routes.push({
-        route: match[1],
-        target: match[2],
-        file,
-        line: lineNumberAt(lineStarts, match.index),
-        confidence: 0.72
-      });
-    }
-  }
-
-  // 2. Object route mappings
-  for (const match of content.matchAll(
-    /(?:^|\n)\s*([A-Z][A-Za-z0-9_]*)\s*:\s*([A-Z][A-Za-z0-9_]*(?:Screen|Page|View))\s*,?\s*(?=\n|$)/g
-  )) {
-    if (match[1] && match[2] && match.index !== undefined) {
-      analysis.routes.push({
-        route: match[1],
-        target: match[2],
-        file,
-        line: lineNumberAt(lineStarts, match.index + (match[0].startsWith("\n") ? 1 : 0)),
-        confidence: 0.66
-      });
-    }
-  }
-
-  // 3. Flutter multi-line GoRoute(...)
-  for (const match of content.matchAll(/\bGoRoute\s*\(/g)) {
-    if (match.index === undefined) continue;
-    const openParen = match.index + match[0].length - 1;
-    const body = extractBalancedBlock(content, openParen, "(", ")", 2500);
-    if (!body) continue;
-    // Strip nested routes:[...] so we inspect only this GoRoute's own attributes
-    const ownBody = stripNestedRoutesField(body);
-    const routePath = ownBody.match(/\bpath\s*:\s*['"]([^'"]+)['"]/)?.[1];
-    if (!routePath) continue;
-    const routeName = ownBody.match(/\bname\s*:\s*['"]([^'"]+)['"]/)?.[1];
-    const builderWidget =
-      ownBody.match(
-        /\b(?:pageBuilder|builder)\s*:[\s\S]{0,220}?(?:=>|return)\s*(?:const\s+)?([A-Z][A-Za-z0-9_]*)\s*\(/
-      )?.[1] ?? ownBody.match(/\bchild\s*:\s*(?:const\s+)?([A-Z][A-Za-z0-9_]*)\s*\(/)?.[1];
-    analysis.routes.push({
-      route: routePath,
-      target: builderWidget ?? routeName,
-      file,
-      line: lineNumberAt(lineStarts, match.index),
-      confidence: 0.85
-    });
-  }
-
-  // 4. Flutter ShellRoute / StatefulShellRoute
-  for (const match of content.matchAll(
-    /\b(?:ShellRoute|StatefulShellRoute\.(?:indexedStack|stack))\s*\(/g
-  )) {
-    if (match.index === undefined) continue;
-    const openParen = match.index + match[0].length - 1;
-    const body = extractBalancedBlock(content, openParen, "(", ")", 2000);
-    if (!body) continue;
-    const ownBody = stripNestedRoutesField(body);
-    const builderWidget = ownBody.match(
-      /\b(?:pageBuilder|builder)\s*:[\s\S]{0,220}?(?:=>|return)\s*(?:const\s+)?([A-Z][A-Za-z0-9_]*)\s*\(/
-    )?.[1];
-    if (builderWidget) {
-      analysis.routes.push({
-        route: "(shell)",
-        target: builderWidget,
-        file,
-        line: lineNumberAt(lineStarts, match.index),
-        confidence: 0.72
-      });
-    }
-  }
-
-  // 5. React Native multi-line <Stack.Screen>, <Tab.Screen>, <Drawer.Screen>, <NativeStack.Screen>
-  for (const match of content.matchAll(
-    /<(?:[A-Za-z0-9_]+\.)?(?:Stack|Tab|Drawer|NativeStack|BottomTab|MaterialTopTab)\.Screen\b([\s\S]{0,600}?)\/?>/g
-  )) {
-    if (match.index === undefined) continue;
-    const attrs = match[1] ?? "";
-    const name =
-      attrs.match(/\bname\s*=\s*['"]([^'"]+)['"]/)?.[1] ??
-      attrs.match(/\bname\s*=\s*\{\s*['"]([^'"]+)['"]\s*\}/)?.[1];
-    if (!name) continue;
-    const component = attrs.match(/\bcomponent\s*=\s*\{\s*([A-Z][A-Za-z0-9_]*)\s*\}/)?.[1];
-    analysis.routes.push({
-      route: name,
-      target: component,
-      file,
-      line: lineNumberAt(lineStarts, match.index),
-      confidence: 0.82
-    });
-  }
-
-  // 6. Android Jetpack Compose composable("route") { TargetScreen(...) }
-  for (const match of content.matchAll(
-    /\bcomposable\s*(?:<[^>]{0,80}>)?\s*\(\s*(?:route\s*=\s*)?['"]([^'"]+)['"]/g
-  )) {
-    if (!match[1] || match.index === undefined) continue;
-    const tail = content.slice(match.index, match.index + 320);
-    const target = tail.match(
-      /\{[\s\S]{0,200}?\b([A-Z][A-Za-z0-9_]*(?:Screen|Page|View|Content))\s*\(/
-    )?.[1];
-    analysis.routes.push({
-      route: match[1],
-      target,
-      file,
-      line: lineNumberAt(lineStarts, match.index),
-      confidence: 0.84
-    });
-  }
-
-  // 7. iOS SwiftUI .navigationDestination(for: Type.self) { ... DestView() }
-  for (const match of content.matchAll(
-    /\.navigationDestination\s*\(\s*for\s*:\s*([A-Za-z0-9_.]+)\.self\s*\)[\s\S]{0,240}?\b([A-Z][A-Za-z0-9_]*(?:View|Screen))\s*\(/g
-  )) {
-    if (!match[1] || !match[2] || match.index === undefined) continue;
-    analysis.routes.push({
-      route: match[1],
-      target: match[2],
-      file,
-      line: lineNumberAt(lineStarts, match.index),
-      confidence: 0.8
-    });
-  }
-}
-
-function stripNestedRoutesField(body: string): string {
-  const routesIndex = body.search(/\b(?:routes|branches)\s*:\s*\[/);
-  return routesIndex >= 0 ? body.slice(0, routesIndex) : body;
-}
-
-function isLikelyRouteTarget(route: string, target: string, file: string): boolean {
-  if (["Color", "TextStyle", "Icon", "EdgeInsets", "BorderRadius"].includes(target)) return false;
-  if (/(Screen|Page|View|Route|Activity|Fragment)$/.test(target)) return true;
-  if (route.startsWith("/") && /(?:router|route|navigation|nav)/i.test(file)) return true;
-  return false;
-}
-
-function detectTransitionsMultiline(
-  content: string,
-  lineStarts: number[],
-  file: string,
-  analysis: CodeFlowAnalysis,
-  fileScreens: Array<{ name: string; line: number }>
-): void {
-  const pushTransition = (to: string, trigger: string, offset: number, confidence = 0.72): void => {
-    const line = lineNumberAt(lineStarts, offset);
-    const from = enclosingScreenName(fileScreens, line, file);
-    analysis.transitions.push({
-      from,
-      to,
-      trigger,
-      file,
-      line,
-      confidence
-    });
-  };
-
-  const patterns: Array<[RegExp, string, number]> = [
-    // Flutter Navigator named routes (multi-line)
-    [
-      /Navigator\.(?:pushNamed|restorablePushNamed|pushReplacementNamed|pushNamedAndRemoveUntil)\s*\([\s\S]{0,200}?,\s*['"]([^'"]+)['"]/g,
-      "navigator.pushNamed",
-      0.78
-    ],
-    // Flutter Navigator.push(... MaterialPageRoute(builder: ... => TargetScreen())) (multi-line)
-    [
-      /Navigator\.(?:push|pushReplacement|pushAndRemoveUntil)\s*\([\s\S]{0,320}?(?:MaterialPageRoute|CupertinoPageRoute|PageRouteBuilder)[\s\S]{0,200}?builder\s*:[\s\S]{0,160}?(?:=>|return)\s*(?:const\s+)?([A-Z][A-Za-z0-9_]*)\s*\(/g,
-      "navigator.push",
-      0.8
-    ],
-    // Flutter go_router
-    [/\bcontext\.(?:go|push|replace|goNamed|pushNamed)\s*\(\s*['"]([^'"]+)['"]/g, "go_router", 0.8],
-    // React Navigation
-    [
-      /\bnavigation\.(?:navigate|push|replace|jumpTo)\s*\(\s*['"]([^'"]+)['"]/g,
-      "react-navigation",
-      0.8
-    ],
-    [
-      /\bnavigation\.reset\s*\([\s\S]{0,260}?routes\s*:\s*\[[\s\S]{0,160}?name\s*:\s*['"]([^'"]+)['"]/g,
-      "react-navigation.reset",
-      0.78
-    ],
-    // Expo Router
-    [/\brouter\.(?:push|replace|navigate)\s*\(\s*['"]([^'"]+)['"]/g, "expo-router", 0.82],
-    [
-      /\brouter\.(?:push|replace|navigate)\s*\(\s*\{[\s\S]{0,160}?pathname\s*:\s*['"]([^'"]+)['"]/g,
-      "expo-router",
-      0.82
-    ],
-    // Android Jetpack Compose & startActivity
-    [/\bnavController\.navigate\s*\(\s*['"]([^'"]+)['"]/g, "compose.navigate", 0.82],
-    [
-      /\bstartActivity\s*\([\s\S]{0,200}?\b([A-Z][A-Za-z0-9_]*Activity)(?:::class(?:\.java)?|\.class)/g,
-      "android.startActivity",
-      0.8
-    ],
-    // iOS SwiftUI NavigationLink, navigationDestination, sheet
-    [
-      /\bNavigationLink\s*\([\s\S]{0,240}?destination\s*:\s*([A-Z][A-Za-z0-9_]*)\s*\(/g,
-      "swiftui.NavigationLink",
-      0.8
-    ],
-    [
-      /\bNavigationLink\s*\(\s*['"][^'"]+['"]\s*\)\s*\{\s*([A-Z][A-Za-z0-9_]*)\s*\(/g,
-      "swiftui.NavigationLink",
-      0.8
-    ],
-    [
-      /\bNavigationLink\s*\([\s\S]{0,120}?\bvalue\s*:\s*['"]([^'"]+)['"]/g,
-      "swiftui.NavigationLink",
-      0.75
-    ],
-    [
-      /\.navigationDestination\s*\([\s\S]{0,220}?\b([A-Z][A-Za-z0-9_]*(?:View|Screen))\s*\(/g,
-      "swiftui.navigationDestination",
-      0.78
-    ],
-    [
-      /\.sheet\s*\([\s\S]{0,240}?\{\s*(?:[A-Za-z0-9_,\s]+in\s+)?([A-Z][A-Za-z0-9_]*(?:View|Screen|Sheet))\s*\(/g,
-      "swiftui.sheet",
-      0.76
-    ],
-    // iOS UIKit
-    [
-      /navigationController\?\.pushViewController\s*\(\s*([A-Z][A-Za-z0-9_]*)\s*\(/g,
-      "uikit.pushViewController",
-      0.78
-    ],
-    [
-      /\bpresent\s*\(\s*([A-Z][A-Za-z0-9_]*(?:ViewController|Controller))\s*\(/g,
-      "uikit.present",
-      0.76
-    ]
-  ];
-
-  for (const [pattern, trigger, confidence] of patterns) {
-    for (const match of content.matchAll(pattern)) {
-      if (match[1] && match.index !== undefined) {
-        pushTransition(match[1], trigger, match.index, confidence);
-      }
-    }
-  }
-}
-
-function enclosingScreenName(
-  fileScreens: Array<{ name: string; line: number }>,
-  lineNumber: number,
-  file: string
-): string {
-  let candidate: string | undefined;
-  for (const screen of fileScreens) {
-    if (screen.line <= lineNumber) candidate = screen.name;
-    else break;
-  }
-  if (candidate) return candidate;
-  const base = path.posix.basename(file, path.posix.extname(file));
-  return base || file;
 }
 
 function detectAndroidNavigationXml(
@@ -1399,57 +1063,6 @@ function detectAndroidNavigationXml(
         line: lineNumberAt(lineStarts, offsetInFile),
         confidence: 0.86
       });
-    }
-  }
-}
-
-function detectVisibleTextsMultiline(
-  content: string,
-  lineStarts: number[],
-  file: string,
-  analysis: CodeFlowAnalysis,
-  i18nStrings: Record<string, string>
-): void {
-  const pushText = (text: string | undefined, offset: number): void => {
-    const trimmed = text?.trim();
-    if (!trimmed || trimmed.length < 2 || trimmed.length > 120 || /[{};]/.test(trimmed)) return;
-    analysis.visibleTexts.push({
-      text: trimmed,
-      file,
-      line: lineNumberAt(lineStarts, offset)
-    });
-  };
-
-  const literalPatterns = [
-    /\bText\s*\(\s*['"]([^'"]{2,80})['"]/g,
-    /(?:title|label|hintText|semanticLabel|contentDescription|accessibilityLabel|placeholder)\s*[:=]\s*['"]([^'"]{2,80})['"]/g,
-    /<Text[^>]*>\s*([^<>{}]{2,80})\s*<\/Text>/g,
-    /\bNavigationLink\s*\(\s*['"]([^'"]{2,80})['"]/g
-  ];
-  for (const pattern of literalPatterns) {
-    for (const match of content.matchAll(pattern)) {
-      if (match[1] && match.index !== undefined) {
-        pushText(match[1], match.index);
-      }
-    }
-  }
-
-  // Resolve localization / i18n references
-  if (Object.keys(i18nStrings).length > 0) {
-    const i18nRefPatterns = [
-      /\bR\.string\.([A-Za-z0-9_]+)/g,
-      /\b(?:AppLocalizations\.of\([^)]*\)[!?]?|l10n|S\.of\([^)]*\)|S\.current)\.([A-Za-z0-9_]+)/g,
-      /(?:^|[^A-Za-z0-9_$])(?:i18n\.)?t\s*\(\s*['"]([^'"]+)['"]/g,
-      /\bNSLocalizedString\s*\(\s*['"]([^'"]+)['"]/g,
-      /\bString\s*\(\s*localized\s*:\s*['"]([^'"]+)['"]/g
-    ];
-    for (const pattern of i18nRefPatterns) {
-      for (const match of content.matchAll(pattern)) {
-        const key = match[1];
-        if (!key || match.index === undefined) continue;
-        const resolved = i18nStrings[key];
-        if (resolved) pushText(resolved, match.index);
-      }
     }
   }
 }

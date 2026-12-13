@@ -368,3 +368,84 @@ test("Wave 3 tool policy registry and profile filtering classify all 5 Wave 3 to
   assert.ok(securityNames.includes("security.check_runtime_android"));
   assert.ok(!securityNames.includes("orchestrator.run_parallel_validation"));
 });
+
+test("Wave 4 tool policy registry and profile filtering classify dev-session tools accurately", () => {
+  assert.deepEqual(policyForTool("build.start_dev_session"), {
+    riskLevel: "dangerous",
+    requiresApproval: true,
+    allowedInCi: false,
+    allowedInInteractive: true,
+    writesWorkspace: true,
+    writesDevice: true,
+    networkAccess: true,
+    producesArtifacts: false,
+    approvalReason: "Starts a long-running local Flutter or Metro development session."
+  });
+
+  assert.deepEqual(policyForTool("build.hot_reload"), {
+    riskLevel: "device",
+    requiresApproval: false,
+    allowedInCi: false,
+    allowedInInteractive: true,
+    writesWorkspace: false,
+    writesDevice: true,
+    networkAccess: false,
+    producesArtifacts: false
+  });
+
+  assert.deepEqual(policyForTool("build.stop_dev_session"), {
+    riskLevel: "write",
+    requiresApproval: false,
+    allowedInCi: false,
+    allowedInInteractive: true,
+    writesWorkspace: true,
+    writesDevice: false,
+    networkAccess: false,
+    producesArtifacts: true
+  });
+
+  const wave4ToolNames = ["build.start_dev_session", "build.hot_reload", "build.stop_dev_session"];
+  const wave4SyntheticTools = attachToolPolicies(
+    wave4ToolNames.map((name) => ({
+      name,
+      description: name,
+      inputSchema: { type: "object", properties: {} },
+      handler: async () => ({ content: [{ type: "text", text: "{}" }] })
+    }))
+  );
+
+  const byName = new Map(wave4SyntheticTools.map((tool) => [tool.name, tool]));
+  assert.ok(
+    "approval" in
+      (byName.get("build.start_dev_session")!.inputSchema.properties as Record<string, unknown>)
+  );
+  assert.ok(
+    !(
+      "approval" in
+      (byName.get("build.hot_reload")!.inputSchema.properties as Record<string, unknown>)
+    )
+  );
+  assert.ok(
+    !(
+      "approval" in
+      (byName.get("build.stop_dev_session")!.inputSchema.properties as Record<string, unknown>)
+    )
+  );
+
+  for (const profile of ["all", "qa", "android", "ios"] as const) {
+    const names = filterToolsByProfile(wave4SyntheticTools, profile).map((tool) => tool.name);
+    for (const toolName of wave4ToolNames) {
+      assert.ok(names.includes(toolName), `${toolName} should be included in '${profile}' profile`);
+    }
+  }
+
+  for (const profile of ["security", "minimal"] as const) {
+    const names = filterToolsByProfile(wave4SyntheticTools, profile).map((tool) => tool.name);
+    for (const toolName of wave4ToolNames) {
+      assert.ok(
+        !names.includes(toolName),
+        `${toolName} should be excluded from '${profile}' profile`
+      );
+    }
+  }
+});

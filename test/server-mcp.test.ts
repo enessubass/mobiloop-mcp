@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { Client, type ClientOptions } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { createMcpServer } from "../src/server.js";
 import { McpTool, ServerConfig, jsonResponse } from "../src/types.js";
 import { objectSchema, stringSchema } from "../src/schema.js";
@@ -14,9 +15,15 @@ const ONE_PIXEL_PNG = Buffer.from(
   "base64"
 );
 
-async function connectTestPair(tools: McpTool[], config: ServerConfig) {
+async function connectTestPair(
+  tools: McpTool[],
+  config: ServerConfig,
+  clientOptions?: ClientOptions,
+  configureClient?: (client: Client) => void
+) {
   const created = await createMcpServer("mobiloop-test-server", tools, config);
-  const client = new Client({ name: "mobiloop-test-client", version: "1.0.0" });
+  const client = new Client({ name: "mobiloop-test-client", version: "1.0.0" }, clientOptions);
+  configureClient?.(client);
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([created.server.connect(serverTransport), client.connect(clientTransport)]);
   return {
@@ -288,6 +295,170 @@ test("MCP CallTool wires reportProgress notifications and forwards AbortSignal c
     assert.equal(observedSignalAborted, true);
   } finally {
     releaseTool?.();
+    await pair.close();
+  }
+});
+
+test("MCP CallTool supports interactive human approval via native MCP elicitation", async () => {
+  let executions = 0;
+  let receivedArgs: unknown;
+  const riskyTool: McpTool = {
+    name: "device.clear_app_data",
+    description: "Clear app data on target device",
+    inputSchema: objectSchema({
+      packageName: stringSchema,
+      authHeader: stringSchema
+    }),
+    async handler(input) {
+      executions += 1;
+      receivedArgs = input;
+      return jsonResponse({ cleared: true, executions });
+    }
+  };
+
+  const config = await createTestConfig({ requireApproval: true, redactArtifacts: true });
+  const elicitedMessages: string[] = [];
+
+  const pair = await connectTestPair(
+    [riskyTool],
+    config,
+    { capabilities: { elicitation: {} } },
+    (client) => {
+      client.setRequestHandler(ElicitRequestSchema, async (request) => {
+        elicitedMessages.push(request.params.message);
+        return {
+          action: "accept" as const,
+          content: {
+            approved: true,
+            reason: "Approved in test"
+          }
+        };
+      });
+    }
+  );
+
+  try {
+    const result = await pair.client.callTool({
+      name: "device.clear_app_data",
+      arguments: {
+        packageName: "com.example.demo",
+        authHeader: "Bearer elicit-secret-12345"
+      }
+    });
+    assert.equal(result.isError, undefined);
+    assert.equal(executions, 1);
+    assert.deepEqual(receivedArgs, {
+      packageName: "com.example.demo",
+      authHeader: "Bearer elicit-secret-12345"
+    });
+    assert.equal(elicitedMessages.length, 1);
+    assert.match(elicitedMessages[0], /device\.clear_app_data/);
+    assert.match(elicitedMessages[0], /Bearer \[REDACTED_TOKEN\]/);
+    assert.doesNotMatch(elicitedMessages[0], /elicit-secret-12345/);
+
+    // Explicit approval payload should bypass redundant elicitation.
+    const explicitResult = await pair.client.callTool({
+      name: "device.clear_app_data",
+      arguments: {
+        packageName: "com.example.explicit",
+        approval: {
+          approved: true,
+          approvedBy: "qa-lead",
+          reason: "Pre-approved fixture reset"
+        }
+      }
+    });
+    assert.equal(explicitResult.isError, undefined);
+    assert.equal(executions, 2);
+    assert.equal(elicitedMessages.length, 1);
+    assert.deepEqual(receivedArgs, { packageName: "com.example.explicit" });
+  } finally {
+    await pair.close();
+  }
+});
+
+test("MCP CallTool rejects high-impact tool when elicitation is declined, cancelled, or unapproved", async () => {
+  const responses: Array<
+    | { action: "decline" }
+    | { action: "cancel" }
+    | { action: "accept"; content: { approved: boolean; reason?: string } }
+  > = [
+    { action: "decline" },
+    { action: "accept", content: { approved: false, reason: "Not now" } },
+    { action: "cancel" }
+  ];
+
+  let executions = 0;
+  const riskyTool: McpTool = {
+    name: "device.clear_app_data",
+    description: "Clear app data on target device",
+    inputSchema: objectSchema({ packageName: stringSchema }),
+    async handler() {
+      executions += 1;
+      return jsonResponse({ cleared: true });
+    }
+  };
+
+  const config = await createTestConfig({ requireApproval: true });
+  let idx = 0;
+  const pair = await connectTestPair(
+    [riskyTool],
+    config,
+    { capabilities: { elicitation: {} } },
+    (client) => {
+      client.setRequestHandler(ElicitRequestSchema, async () => {
+        const next = responses[idx] ?? { action: "decline" as const };
+        idx += 1;
+        return next;
+      });
+    }
+  );
+
+  try {
+    for (const expectedAction of ["decline", "accept", "cancel"]) {
+      const result = await pair.client.callTool({
+        name: "device.clear_app_data",
+        arguments: { packageName: "com.example.demo" }
+      });
+      assert.equal(result.isError, true);
+      const text = (result.content as Array<{ text?: string }>)
+        .map((entry) => entry.text ?? "")
+        .join("");
+      assert.match(text, /declined/i);
+      assert.match(text, new RegExp(`action=${expectedAction}`));
+    }
+    assert.equal(executions, 0);
+  } finally {
+    await pair.close();
+  }
+});
+
+test("MCP CallTool falls back to standard approval error when client lacks elicitation capability", async () => {
+  let executions = 0;
+  const riskyTool: McpTool = {
+    name: "device.clear_app_data",
+    description: "Clear app data on target device",
+    inputSchema: objectSchema({ packageName: stringSchema }),
+    async handler() {
+      executions += 1;
+      return jsonResponse({ cleared: true });
+    }
+  };
+
+  const config = await createTestConfig({ requireApproval: true });
+  const pair = await connectTestPair([riskyTool], config);
+  try {
+    const result = await pair.client.callTool({
+      name: "device.clear_app_data",
+      arguments: { packageName: "com.example.demo" }
+    });
+    assert.equal(result.isError, true);
+    const text = (result.content as Array<{ text?: string }>)
+      .map((entry) => entry.text ?? "")
+      .join("");
+    assert.match(text, /Approval required/);
+    assert.equal(executions, 0);
+  } finally {
     await pair.close();
   }
 });

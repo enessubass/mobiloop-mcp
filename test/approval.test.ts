@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { enforceToolApproval, signApproval, stripApproval } from "../src/utils/approval.js";
+import {
+  buildApprovalElicitation,
+  enforceToolApproval,
+  hasApprovalPayload,
+  signApproval,
+  stripApproval
+} from "../src/utils/approval.js";
 import { McpTool } from "../src/types.js";
 import { createTestConfig } from "./helpers.js";
 
@@ -118,4 +124,65 @@ test("approval enforcement verifies HMAC-SHA256 signature when MOBILOOP_APPROVAL
       process.env.MOBILOOP_APPROVAL_SECRET = originalSecret;
     }
   }
+});
+
+test("hasApprovalPayload detects approval and __approval objects only", () => {
+  assert.equal(hasApprovalPayload(undefined), false);
+  assert.equal(hasApprovalPayload(null), false);
+  assert.equal(hasApprovalPayload("approval"), false);
+  assert.equal(hasApprovalPayload([]), false);
+  assert.equal(hasApprovalPayload({}), false);
+  assert.equal(hasApprovalPayload({ packageName: "com.example" }), false);
+  assert.equal(hasApprovalPayload({ approval: "invalid" }), false);
+  assert.equal(hasApprovalPayload({ approval: [] }), false);
+  assert.equal(
+    hasApprovalPayload({
+      packageName: "com.example",
+      approval: { approved: true, approvedBy: "qa", reason: "ok" }
+    }),
+    true
+  );
+  assert.equal(hasApprovalPayload({ __approval: { approved: false } }), true);
+});
+
+test("buildApprovalElicitation redacts secrets, strips approval keys, and bounds oversized inputs", () => {
+  const secretInput = {
+    packageName: "com.example.app",
+    authorization: "Bearer super-secret-token-987654",
+    apiKey: "AIzaSyA123456789012345678901234567890123",
+    openAiKey: "sk-proj-abcdefghijklmnopqrstuvwxyz123456",
+    approval: {
+      approved: true,
+      approvedBy: "should-be-stripped",
+      reason: "should-be-stripped"
+    }
+  };
+
+  const redacted = buildApprovalElicitation(riskyTool, secretInput, true);
+  assert.equal(redacted.mode, "form");
+  assert.match(redacted.message, /device\.clear_app_data/);
+  assert.match(redacted.message, /Risk level: dangerous/);
+  assert.match(redacted.message, /Mutates device state\./);
+  assert.match(redacted.message, /com\.example\.app/);
+  assert.match(redacted.message, /Bearer \[REDACTED_TOKEN\]/);
+  assert.doesNotMatch(redacted.message, /super-secret-token-987654/);
+  assert.doesNotMatch(redacted.message, /AIzaSyA123456789012345678901234567890123/);
+  assert.doesNotMatch(redacted.message, /sk-proj-abcdefghijklmnopqrstuvwxyz123456/);
+  assert.doesNotMatch(redacted.message, /should-be-stripped/);
+
+  assert.equal(redacted.requestedSchema.type, "object");
+  assert.deepEqual(redacted.requestedSchema.required, ["approved"]);
+  assert.equal(redacted.requestedSchema.properties.approved.type, "boolean");
+  assert.equal(redacted.requestedSchema.properties.reason.type, "string");
+
+  const unredacted = buildApprovalElicitation(riskyTool, secretInput, false);
+  assert.match(unredacted.message, /super-secret-token-987654/);
+  assert.doesNotMatch(unredacted.message, /should-be-stripped/);
+
+  const oversized = buildApprovalElicitation(riskyTool, { payload: "x".repeat(1200) }, true);
+  const argsLine = oversized.message.split("\n").find((line) => line.startsWith("Arguments: "));
+  assert.ok(argsLine);
+  const preview = argsLine.slice("Arguments: ".length);
+  assert.ok(preview.length <= 400, `Expected preview <= 400 chars, got ${preview.length}`);
+  assert.ok(preview.endsWith("...(truncated)"));
 });

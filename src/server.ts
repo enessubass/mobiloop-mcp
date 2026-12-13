@@ -12,7 +12,12 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { loadConfig } from "./config.js";
 import { McpTool, ServerConfig, errorResponse } from "./types.js";
-import { enforceToolApproval, stripApproval } from "./utils/approval.js";
+import {
+  buildApprovalElicitation,
+  enforceToolApproval,
+  hasApprovalPayload,
+  stripApproval
+} from "./utils/approval.js";
 import { redactText, redactToolResponse } from "./utils/redaction.js";
 import { enforceToolSecurityPolicy } from "./utils/security-policy.js";
 import {
@@ -259,7 +264,28 @@ export async function createMcpServer(
       const input = request.params.arguments ?? {};
       enforceExecutionModePolicy(tool, config);
       enforceToolSecurityPolicy(tool, input, config);
-      enforceToolApproval(tool, input, config);
+      if (config.requireApproval && tool.policy?.requiresApproval && !hasApprovalPayload(input)) {
+        const elicitationCaps = server.getClientCapabilities()?.elicitation;
+        const supportsElicitation = Boolean(
+          elicitationCaps &&
+          (elicitationCaps.form !== undefined || Object.keys(elicitationCaps).length === 0)
+        );
+        if (supportsElicitation) {
+          const elicitation = await server.elicitInput(
+            buildApprovalElicitation(tool, input, config.redactArtifacts),
+            extra?.signal ? { signal: extra.signal } : undefined
+          );
+          if (elicitation.action !== "accept" || elicitation.content?.approved !== true) {
+            throw new Error(
+              `Approval declined via MCP elicitation for ${tool.name} (action=${elicitation.action})`
+            );
+          }
+        } else {
+          enforceToolApproval(tool, input, config);
+        }
+      } else {
+        enforceToolApproval(tool, input, config);
+      }
 
       const progressToken = extra?._meta?.progressToken;
       const reportProgress =

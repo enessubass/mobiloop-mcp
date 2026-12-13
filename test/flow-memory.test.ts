@@ -658,6 +658,161 @@ test("readScreenSource allows files under artifactsDir and blocks paths outside 
   );
 });
 
+test("analyzeCodeFlow sets parserMode to ast, resolves cross-file constants, composes nested GoRoutes, and ignores comments", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "agentic-flow-ast-flutter-"));
+  await fs.writeFile(path.join(root, "pubspec.yaml"), "name: ast_flutter\n", "utf8");
+  await fs.mkdir(path.join(root, "lib"), { recursive: true });
+  await fs.writeFile(
+    path.join(root, "lib", "routes.dart"),
+    `
+      class Routes {
+        static const orders = '/orders';
+        static const profile = '/profile';
+      }
+    `,
+    "utf8"
+  );
+  await fs.writeFile(
+    path.join(root, "lib", "home_screen.dart"),
+    `
+      // class CommentedScreen extends StatelessWidget {
+      //   Widget build(context) => Text('Commented Text');
+      // }
+      /*
+        final fakeRouter = GoRouter(
+          routes: [
+            GoRoute(path: '/fake', builder: (context, state) => FakeScreen()),
+          ],
+        );
+      */
+      final appRouter = GoRouter(
+        routes: [
+          GoRoute(
+            path: Routes.orders,
+            builder: (context, state) => OrdersScreen(),
+            routes: [
+              GoRoute(
+                path: ':id',
+                builder: (context, state) => OrderDetailScreen(),
+              ),
+            ],
+          ),
+        ],
+      );
+
+      class HomeScreen extends StatelessWidget {
+        Widget build(context) {
+          // context.go('/commented-nav');
+          context.go(Routes.profile);
+          return Text('Welcome Back');
+        }
+      }
+    `,
+    "utf8"
+  );
+
+  const analysis = await analyzeCodeFlow(config(root));
+
+  assert.equal(analysis.parserMode, "ast");
+  assert.equal(analysis.framework, "flutter");
+  assert.ok(analysis.screens.some((s) => s.name === "HomeScreen"));
+  assert.equal(
+    analysis.screens.some((s) => s.name === "CommentedScreen"),
+    false
+  );
+  assert.ok(analysis.routes.some((r) => r.route === "/orders" && r.target === "OrdersScreen"));
+  assert.ok(
+    analysis.routes.some((r) => r.route === "/orders/:id" && r.target === "OrderDetailScreen")
+  );
+  assert.equal(
+    analysis.routes.some((r) => r.route === "/fake" || r.route === ":id"),
+    false
+  );
+  assert.ok(
+    analysis.transitions.some(
+      (t) => t.from === "HomeScreen" && t.to === "/profile" && t.trigger === "go_router"
+    )
+  );
+  assert.equal(
+    analysis.transitions.some((t) => t.to === "/commented-nav"),
+    false
+  );
+  assert.ok(analysis.visibleTexts.some((v) => v.text === "Welcome Back"));
+  assert.equal(
+    analysis.visibleTexts.some((v) => v.text === "Commented Text"),
+    false
+  );
+});
+
+test("analyzeCodeFlow resolves cross-file React Native constants and v7 static navigators while ignoring comments", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "agentic-flow-ast-rn-"));
+  await fs.writeFile(
+    path.join(root, "package.json"),
+    JSON.stringify({ dependencies: { "react-native": "0.76.5" } }),
+    "utf8"
+  );
+  await fs.mkdir(path.join(root, "src"), { recursive: true });
+  await fs.writeFile(
+    path.join(root, "src", "routes.ts"),
+    `
+      export const ROUTES = {
+        checkout: "/checkout",
+        profile: "/profile"
+      } as const;
+    `,
+    "utf8"
+  );
+  await fs.writeFile(
+    path.join(root, "src", "CartScreen.tsx"),
+    `
+      /*
+        const GhostScreen = () => <Text>Ghost Label</Text>;
+        navigation.navigate("GhostRoute");
+      */
+      export function CartScreen({ navigation }) {
+        navigation.navigate(ROUTES.checkout);
+        return <Text>Shopping Cart</Text>;
+      }
+
+      const RootStack = createNativeStackNavigator({
+        screens: {
+          Home: HomeScreen,
+          Profile: {
+            screen: ProfileScreen
+          }
+        }
+      });
+    `,
+    "utf8"
+  );
+
+  const analysis = await analyzeCodeFlow(config(root));
+
+  assert.equal(analysis.parserMode, "ast");
+  assert.equal(analysis.framework, "react-native");
+  assert.ok(analysis.screens.some((s) => s.name === "CartScreen"));
+  assert.equal(
+    analysis.screens.some((s) => s.name === "GhostScreen"),
+    false
+  );
+  assert.ok(analysis.routes.some((r) => r.route === "Home" && r.target === "HomeScreen"));
+  assert.ok(analysis.routes.some((r) => r.route === "Profile" && r.target === "ProfileScreen"));
+  assert.ok(
+    analysis.transitions.some(
+      (t) => t.from === "CartScreen" && t.to === "/checkout" && t.trigger === "react-navigation"
+    )
+  );
+  assert.equal(
+    analysis.transitions.some((t) => t.to === "GhostRoute"),
+    false
+  );
+  assert.ok(analysis.visibleTexts.some((v) => v.text === "Shopping Cart"));
+  assert.equal(
+    analysis.visibleTexts.some((v) => v.text === "Ghost Label"),
+    false
+  );
+});
+
 function checkpoint(
   id: string,
   testName: string,

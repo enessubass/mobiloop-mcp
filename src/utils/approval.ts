@@ -1,7 +1,51 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import type { ElicitRequestFormParams } from "@modelcontextprotocol/sdk/types.js";
 import { ApprovalPayload, McpTool, ServerConfig } from "../types.js";
+import { redactText } from "./redaction.js";
 
 const APPROVAL_KEYS = new Set(["approval", "__approval"]);
+const MAX_ELICITATION_PREVIEW_CHARS = 400;
+const TRUNCATION_SUFFIX = "...(truncated)";
+
+export function hasApprovalPayload(input: unknown): boolean {
+  return extractApproval(input) !== undefined;
+}
+
+export function buildApprovalElicitation(
+  tool: McpTool,
+  input: unknown,
+  redact: boolean
+): ElicitRequestFormParams {
+  const riskLevel = tool.policy?.riskLevel ?? "unknown";
+  const reason = tool.policy?.approvalReason ?? "High-impact tool requires approval.";
+  const preview = formatArgumentsPreview(input, redact);
+
+  return {
+    mode: "form",
+    message: [
+      `Approve execution of MobiLoop tool "${tool.name}"?`,
+      `Risk level: ${riskLevel}`,
+      `Reason: ${reason}`,
+      `Arguments: ${preview}`
+    ].join("\n"),
+    requestedSchema: {
+      type: "object",
+      properties: {
+        approved: {
+          type: "boolean",
+          title: "Approve action",
+          description: "Allow MobiLoop to execute this high-impact tool."
+        },
+        reason: {
+          type: "string",
+          title: "Approval reason",
+          description: "Optional audit note for why this action was approved."
+        }
+      },
+      required: ["approved"]
+    }
+  };
+}
 
 export function enforceToolApproval(tool: McpTool, input: unknown, config: ServerConfig): void {
   if (!config.requireApproval || !tool.policy?.requiresApproval) {
@@ -35,6 +79,21 @@ export function stripApproval(input: unknown): unknown {
   return Object.fromEntries(
     Object.entries(input as Record<string, unknown>).filter(([key]) => !APPROVAL_KEYS.has(key))
   );
+}
+
+function formatArgumentsPreview(input: unknown, redact: boolean): string {
+  const stripped = stripApproval(input ?? {});
+  let serialized: string;
+  try {
+    serialized = JSON.stringify(stripped) ?? "{}";
+  } catch {
+    serialized = String(stripped);
+  }
+  const safeText = redact ? redactText(serialized) : serialized;
+  if (safeText.length <= MAX_ELICITATION_PREVIEW_CHARS) {
+    return safeText;
+  }
+  return `${safeText.slice(0, MAX_ELICITATION_PREVIEW_CHARS - TRUNCATION_SUFFIX.length)}${TRUNCATION_SUFFIX}`;
 }
 
 function hasApprovalSecret(): boolean {

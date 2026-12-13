@@ -2,9 +2,17 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { McpTool, ServerConfig, jsonResponse } from "../types.js";
-import { enumSchema, objectSchema, stringSchema } from "../schema.js";
-import { asObject, optionalString, stringEnum } from "../utils/validation.js";
+import { booleanSchema, enumSchema, numberSchema, objectSchema, stringSchema } from "../schema.js";
+import {
+  asObject,
+  optionalBoolean,
+  optionalNumber,
+  optionalString,
+  requireString,
+  stringEnum
+} from "../utils/validation.js";
 import { artifactRoot, writeArtifactText } from "../utils/artifacts.js";
+import { startDevSession, stopDevSession, triggerHotReload } from "../utils/dev-session.js";
 import { resolveWorkspacePath } from "../utils/path-guard.js";
 import { formatCommandFailure, runCommand } from "../utils/shell.js";
 
@@ -13,6 +21,7 @@ export type JsPackageManager = "pnpm" | "yarn" | "bun" | "npm";
 
 const ALL_PROJECT_KINDS = ["flutter", "react-native", "expo", "android", "ios"] as const;
 const ANDROID_BUILD_KINDS = ["flutter", "react-native", "expo", "android"] as const;
+const DEV_SESSION_KINDS = ["flutter", "react-native", "expo"] as const;
 
 export interface ProjectDetection {
   kind: ProjectKind;
@@ -412,6 +421,88 @@ export function buildTools(): McpTool[] {
         const dir = path.join(artifactRoot(config), "build");
         const entries = await fs.readdir(dir).catch(() => []);
         return jsonResponse({ logDir: dir, logs: entries.map((entry) => path.join(dir, entry)) });
+      }
+    },
+    {
+      name: "build.start_dev_session",
+      description:
+        "Start a live hot-reload dev session (Flutter --machine daemon, React Native Metro, or Expo) for fast edit-reload inner loops.",
+      inputSchema: objectSchema({
+        kind: enumSchema([...DEV_SESSION_KINDS]),
+        projectDir: stringSchema,
+        deviceId: stringSchema,
+        sessionId: stringSchema,
+        metroPort: numberSchema,
+        waitReadyMs: numberSchema
+      }),
+      async handler(input, { config }) {
+        const args = asObject(input ?? {});
+        const projectRoot = resolveProjectRoot(config, args);
+        const explicitKind = optionalString(args, "kind");
+        const detected = await detectProject(projectRoot, config.workspaceRoot);
+        let kind: (typeof DEV_SESSION_KINDS)[number];
+        if (explicitKind !== undefined) {
+          kind = stringEnum(args, "kind", DEV_SESSION_KINDS);
+        } else if ((DEV_SESSION_KINDS as readonly string[]).includes(detected.kind)) {
+          kind = detected.kind as (typeof DEV_SESSION_KINDS)[number];
+        } else {
+          throw new Error(
+            `Dev sessions only support flutter, react-native, or expo projects (detected: ${detected.kind})`
+          );
+        }
+        const packageManager =
+          detected.packageManager ?? detectJsPackageManager(projectRoot, config.workspaceRoot);
+        const handle = await startDevSession({
+          kind,
+          projectDir: projectRoot,
+          deviceId: optionalString(args, "deviceId"),
+          sessionId: optionalString(args, "sessionId"),
+          metroPort: optionalNumber(args, "metroPort"),
+          waitReadyMs: optionalNumber(args, "waitReadyMs"),
+          packageManager: kind === "react-native" || kind === "expo" ? packageManager : undefined,
+          config
+        });
+        return jsonResponse(handle);
+      }
+    },
+    {
+      name: "build.hot_reload",
+      description: "Trigger a sub-second hot reload or full restart against an active dev session.",
+      inputSchema: objectSchema(
+        {
+          sessionId: stringSchema,
+          fullRestart: booleanSchema,
+          timeoutMs: numberSchema
+        },
+        ["sessionId"]
+      ),
+      async handler(input) {
+        const args = asObject(input ?? {});
+        const result = await triggerHotReload({
+          sessionId: requireString(args, "sessionId"),
+          fullRestart: optionalBoolean(args, "fullRestart"),
+          timeoutMs: optionalNumber(args, "timeoutMs")
+        });
+        return jsonResponse(result);
+      }
+    },
+    {
+      name: "build.stop_dev_session",
+      description:
+        "Gracefully stop an active dev session, terminate its process group, and save redacted logs as a build artifact.",
+      inputSchema: objectSchema(
+        {
+          sessionId: stringSchema
+        },
+        ["sessionId"]
+      ),
+      async handler(input, { config }) {
+        const args = asObject(input ?? {});
+        const result = await stopDevSession({
+          sessionId: requireString(args, "sessionId"),
+          config
+        });
+        return jsonResponse(result);
       }
     }
   ];

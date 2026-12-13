@@ -52,7 +52,10 @@ const QA_PROFILE_PREFIXES = [
 const QA_PROFILE_EXTRA_TOOLS = new Set([
   "code.read_file",
   "code.search_code",
-  "build.detect_project"
+  "build.detect_project",
+  "build.start_dev_session",
+  "build.hot_reload",
+  "build.stop_dev_session"
 ]);
 
 const READ_POLICY: ToolPolicy = {
@@ -168,7 +171,11 @@ function withApprovalProperties(schema: JsonObject): JsonObject {
 
 export function policyForTool(toolName: string): ToolPolicy {
   const policy = policyForPrefix(toolName);
-  return { ...policy, ...explicitPolicy(toolName) };
+  const merged = { ...policy, ...explicitPolicy(toolName) };
+  if (!merged.requiresApproval && merged.approvalReason === undefined) {
+    delete merged.approvalReason;
+  }
+  return merged;
 }
 
 export function describeToolWithPolicy(tool: McpTool): string {
@@ -328,6 +335,42 @@ function explicitPolicy(toolName: string): PolicyOverride {
         ...approval("Executes project-controlled build or test scripts."),
         writesWorkspace: true,
         producesArtifacts: true
+      };
+    case "build.start_dev_session":
+      return {
+        riskLevel: "dangerous",
+        requiresApproval: true,
+        allowedInCi: false,
+        allowedInInteractive: true,
+        writesWorkspace: true,
+        writesDevice: true,
+        networkAccess: true,
+        producesArtifacts: false,
+        approvalReason: "Starts a long-running local Flutter or Metro development session."
+      };
+    case "build.hot_reload":
+      return {
+        riskLevel: "device",
+        requiresApproval: false,
+        allowedInCi: false,
+        allowedInInteractive: true,
+        writesWorkspace: false,
+        writesDevice: true,
+        networkAccess: false,
+        producesArtifacts: false,
+        approvalReason: undefined
+      };
+    case "build.stop_dev_session":
+      return {
+        riskLevel: "write",
+        requiresApproval: false,
+        allowedInCi: false,
+        allowedInInteractive: true,
+        writesWorkspace: true,
+        writesDevice: false,
+        networkAccess: false,
+        producesArtifacts: true,
+        approvalReason: undefined
       };
     case "ios.build_app":
       return {

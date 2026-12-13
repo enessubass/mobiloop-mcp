@@ -1,11 +1,32 @@
 # Changelog
 
-## Unreleased
+## [Unreleased]
 
-- Added explicit `bootstrap` and `setup --install-missing` prerequisite preparation with private Appium/driver and Android SDK installations, version/checksum pins, separate Android license consent, and no global toolchain upgrades.
-- Added atomic managed profiles, safe rollback of new files after partial failures, isolated npm/home/SDK preferences, download/archive guards, cache ownership/lock checks, and installer process-tree timeout cleanup.
-- Kept default setup/doctor unchanged for prerequisites; `doctor --managed-tools` explicitly selects private toolchains. Full Xcode, Java, framework SDKs, emulator images and device readiness remain separate requirements.
-- Added failure-injection, configuration-preservation, archive-safety and process-cleanup regression coverage, plus an explicit real private Appium installation smoke test.
+### Hardening & Bootstrap
+
+- Added explicit `bootstrap` and `setup --install-missing` prerequisite preparation with private Appium/driver and Android SDK installations, version/checksum pins, separate Android license consent, corporate proxy/CA env preservation, atomic managed profiles, safe rollback, and installer process-tree timeout cleanup.
+- Hardened security boundaries with `rg --` argument safety, symlink-patch rejection, case-insensitive `forbiddenPathGlobs`, dangling symlink canonicalization, `redirect: "error"` SSRF protection, SQLite dot-command/multi-statement guards, `ios.build_app` approval policy, HMAC-SHA256 approval signatures (`MOBILOOP_APPROVAL_SECRET`), and broader secret/CLI redaction.
+- Upgraded MCP protocol support with tool annotations (`readOnlyHint`, `destructiveHint`, `openWorldHint`), `MOBILOOP_TOOL_PROFILE` filtering (`all|qa|android|ios|security|minimal`), `executionMode` (`interactive|ci`), MCP Resources (`mobiloop://artifacts/...`), curated MCP Prompts, `notifications/progress`, `AbortSignal` cancellation, and VS Code/Windsurf/Antigravity setup presets.
+
+### Wave 2 — Real-World Mobile Automation, AppSec & Reporting
+
+- Expanded Appium, Android, iOS, and build tooling with WebView context discovery/switching, native alert handling, directional `scroll_until_visible`, `long_press`, `app_lifecycle`, `.mp4` screen recording, opt-in `includeImage` MCP `ImageContent`, physical iOS device support (`xcrun devicectl`), Android `build_aab`, `build_flutter_ios_simulator`, monorepo `projectDir`, and flavor discovery.
+- Added OWASP MASVS/CWE mapping, lockfile dependency auditing (`security.scan_dependencies`), bounded APK/AAB/IPA inspection (`security.inspect_binary`), SARIF 2.1.0 export (`security.export_sarif`), masked visual diffs (`ignoreRegions`), Android `dumpsys` performance metrics (`verify.collect_performance_metrics`), structured API/GraphQL assertions, JUnit XML (`loop.export_junit`), and standalone HTML reports (`loop.export_html`).
+- Added diff-based selective test targeting (`flow.select_scenarios_for_diff`), weighted noise-filtered checkpoints, multi-step `actionsToNext`, fallback-locator self-healing replay, and stateful resumable (`resume: true`) Android/iOS orchestrators.
+
+### Wave 3 — Network Capture, Runtime AppSec, Streamable HTTP & Parallel Orchestration
+
+- Added loopback allowlisted HTTP traffic capture (`verify.start_network_capture`, `verify.stop_network_capture`, `verify.assert_captured_requests`) with secret redaction and redirect passthrough.
+- Added read-only Android runtime security posture auditing (`security.check_runtime_android`).
+- Added Streamable HTTP MCP transport (`mobiloop serve-http`) with loopback defaults, Bearer token authentication, Origin validation, and `/health` endpoint.
+- Added bounded concurrent multi-device orchestration (`orchestrator.run_parallel_validation`) with isolated per-target `runId` artifact roots and flake analytics.
+
+### Wave 4 — Hot-Reload Inner Loops, AST Source-Flow, Native Elicitation & npm Provenance
+
+- Added local Flutter and React Native Metro hot-reload dev-session tools (`build.start_dev_session`, `build.hot_reload`, `build.stop_dev_session`) with explicit tool policies (`allowedInCi: false`) and `qa`/`android`/`ios` profile support, bringing the public tool surface to 122 tools.
+- Upgraded `flow.analyze_from_code` with syntax-aware AST + i18n source-flow analysis across TypeScript/JavaScript, Dart, Kotlin, and Swift.
+- Added native MCP elicitation (`elicitation/create`) human approval support for interactive MCP clients alongside explicit approval payloads and HMAC signatures.
+- Added a least-privilege npm publish workflow (`.github/workflows/publish-npm.yml`) with OIDC `--provenance` attestations, dry-run default on `workflow_dispatch`, version-tag verification, and full verification gates.
 
 ## 0.1.0-alpha.15 - 2026-10-15
 

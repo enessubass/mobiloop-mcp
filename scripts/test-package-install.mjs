@@ -66,7 +66,7 @@ try {
   );
   await client.connect(new StdioClientTransport({ ...mobiloop, cwd: app, stderr: "pipe" }));
   const tools = await client.listTools();
-  assert.equal(tools.tools.length, 119);
+  assert.equal(tools.tools.length, 122);
   const prompts = await client.listPrompts();
   assert.ok(prompts.prompts.length >= 4);
   const resources = await client.listResources();

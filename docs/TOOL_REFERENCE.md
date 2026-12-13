@@ -24,7 +24,7 @@ Each tool includes a `policy` block with risk metadata and derived MCP tool anno
 
 MCP clients should use this metadata to decide when to ask for human approval. MobiLoop still enforces path, branch, timeout, output, SSRF/redirect, and API allowlist controls internally.
 
-Secure mode enforces this metadata before calling high-impact handlers (with optional HMAC-SHA256 approval signatures via `MOBILOOP_APPROVAL_SECRET`). Trusted mode can also enforce approval with `requireApproval` or `MOBILOOP_REQUIRE_APPROVAL=true`.
+Secure mode enforces this metadata before calling high-impact handlers. Approvals can be satisfied via explicit `approval` payloads (with optional HMAC-SHA256 signatures via `MOBILOOP_APPROVAL_SECRET`) or interactively through native MCP elicitation (`elicitation/create`) when the connected MCP client supports elicitation. Trusted mode can also enforce approval with `requireApproval` or `MOBILOOP_REQUIRE_APPROVAL=true`.
 
 ## Protocol Features, Profiles & Transport
 
@@ -32,14 +32,14 @@ Secure mode enforces this metadata before calling high-impact handlers (with opt
 
 Narrow the exposed tool list for focused agents and tighter context budgets:
 
-| Profile    | Scope                                                                                                                                                                                                                 |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `all`      | All registered MobiLoop tools (default).                                                                                                                                                                              |
-| `qa`       | `env.*`, `device.*`, `ios.*`, `appium.*`, `verify.*`, `flow.*`, `loop.*`, `security.*`, `ci.*`, `policy.*`, `orchestrator.*`, plus read/detect.                                                                       |
-| `android`  | All non-iOS tools (excludes `ios.*`, `orchestrator.run_ios_validation_loop`, `build.build_flutter_ios_simulator`; includes `security.check_runtime_android`, `orchestrator.run_parallel_validation`, and `verify.*`). |
-| `ios`      | All non-Android tools (excludes `device.*`, `orchestrator.run_android_validation_loop`, Android APK/AAB builds, and `security.check_runtime_android`).                                                                |
-| `security` | `security.*` (including `security.check_runtime_android`), `ci.*`, `policy.*`, and workspace read/search/diff/patch code tools.                                                                                       |
-| `minimal`  | Compact 21-tool starter set for lightweight smoke QA and security checks.                                                                                                                                             |
+| Profile    | Scope                                                                                                                                                                                                                                                            |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `all`      | All registered MobiLoop tools (default).                                                                                                                                                                                                                         |
+| `qa`       | `env.*`, `device.*`, `ios.*`, `appium.*`, `verify.*`, `flow.*`, `loop.*`, `security.*`, `ci.*`, `policy.*`, `orchestrator.*`, plus read/detect and local hot-reload dev-session tools (`build.start_dev_session`, `build.hot_reload`, `build.stop_dev_session`). |
+| `android`  | All non-iOS tools (excludes `ios.*`, `orchestrator.run_ios_validation_loop`, `build.build_flutter_ios_simulator`; includes `security.check_runtime_android`, `orchestrator.run_parallel_validation`, and `verify.*`).                                            |
+| `ios`      | All non-Android tools (excludes `device.*`, `orchestrator.run_android_validation_loop`, Android APK/AAB builds, and `security.check_runtime_android`).                                                                                                           |
+| `security` | `security.*` (including `security.check_runtime_android`), `ci.*`, `policy.*`, and workspace read/search/diff/patch code tools.                                                                                                                                  |
+| `minimal`  | Compact 21-tool starter set for lightweight smoke QA and security checks.                                                                                                                                                                                        |
 
 ### Execution Modes (`MOBILOOP_EXECUTION_MODE` / `executionMode`)
 
@@ -108,17 +108,20 @@ Failure cases include path escape, symlink escape, forbidden path match, invalid
 
 Build tools support monorepo subdirectories via optional `projectDir`, Android build `flavor` selection, Expo & native iOS detection, and automatic `pnpm`/`yarn`/`bun`/`npm` JS package manager discovery.
 
-| Tool                                | Purpose                                                                 | Main Risk   | Approval |
-| ----------------------------------- | ----------------------------------------------------------------------- | ----------- | -------- |
-| `build.detect_project`              | Detect Flutter, React Native, Expo, Android Gradle, or iOS projects.    | `read`      | No       |
-| `build.install_dependencies`        | Run package/dependency install for the detected project.                | `dangerous` | Yes      |
-| `build.run_lint`                    | Run framework lint/analyze command.                                     | `dangerous` | Yes      |
-| `build.run_unit_tests`              | Run unit tests.                                                         | `dangerous` | Yes      |
-| `build.build_debug_apk`             | Build Android debug APK (supports `projectDir` and `flavor`).           | `dangerous` | Yes      |
-| `build.build_release_candidate`     | Build release-candidate artifacts (supports `projectDir` and `flavor`). | `dangerous` | Yes      |
-| `build.build_aab`                   | Build Android App Bundle (`.aab`) for Play Store distribution.          | `dangerous` | Yes      |
-| `build.build_flutter_ios_simulator` | Build a Flutter iOS simulator `.app` bundle via `flutter build ios`.    | `dangerous` | Yes      |
-| `build.collect_build_logs`          | Read build logs from the current artifact root.                         | `read`      | No       |
+| Tool                                | Purpose                                                                                               | Main Risk   | Approval |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------- | ----------- | -------- |
+| `build.detect_project`              | Detect Flutter, React Native, Expo, Android Gradle, or iOS projects.                                  | `read`      | No       |
+| `build.install_dependencies`        | Run package/dependency install for the detected project.                                              | `dangerous` | Yes      |
+| `build.run_lint`                    | Run framework lint/analyze command.                                                                   | `dangerous` | Yes      |
+| `build.run_unit_tests`              | Run unit tests.                                                                                       | `dangerous` | Yes      |
+| `build.build_debug_apk`             | Build Android debug APK (supports `projectDir` and `flavor`).                                         | `dangerous` | Yes      |
+| `build.build_release_candidate`     | Build release-candidate artifacts (supports `projectDir` and `flavor`).                               | `dangerous` | Yes      |
+| `build.build_aab`                   | Build Android App Bundle (`.aab`) for Play Store distribution.                                        | `dangerous` | Yes      |
+| `build.build_flutter_ios_simulator` | Build a Flutter iOS simulator `.app` bundle via `flutter build ios`.                                  | `dangerous` | Yes      |
+| `build.start_dev_session`           | Start a long-running local Flutter or React Native Metro dev session (`allowedInCi: false`).          | `dangerous` | Yes      |
+| `build.hot_reload`                  | Trigger an incremental hot reload (or restart) on an active local dev session (`allowedInCi: false`). | `device`    | No       |
+| `build.stop_dev_session`            | Stop an active local dev session and persist session logs to artifacts (`allowedInCi: false`).        | `write`     | No       |
+| `build.collect_build_logs`          | Read build logs from the current artifact root.                                                       | `read`      | No       |
 
 ## Device And iOS Tools
 
@@ -196,30 +199,30 @@ Verification tools produce structured artifacts and deterministic assertions ins
 
 ## Flow, Loop, CI, Policy, And Orchestrator
 
-| Tool                                       | Purpose                                                                                                                |
-| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
-| `flow.analyze_from_code`                   | Multi-line static source-flow & i18n discovery (Flutter, React Native, Expo Router, Compose, SwiftUI/UIKit).           |
-| `flow.generate_test_scenarios`             | AI-ready scenario candidates from source analysis.                                                                     |
-| `flow.select_scenarios_for_diff`           | Diff-based selective test targeting from `git diff` / changed files.                                                   |
-| `flow.run_script`                          | High-level flow DSL runner.                                                                                            |
-| `flow.record_checkpoint`                   | Persist a weighted, noise-filtered runtime checkpoint (supports single `actionToNext` or multi-step `actionsToNext`).  |
-| `flow.record_test_run`                     | Mark a checkpoint path as passed or failed.                                                                            |
-| `flow.plan_replay`                         | Plan replay to a checkpoint without executing.                                                                         |
-| `flow.replay_to_checkpoint`                | Closed-loop self-healing replay with `fallbackLocators` and optional `autoDismissAlerts`.                              |
-| `flow.read_memory`, `flow.clear_memory`    | Inspect or reset flow memory.                                                                                          |
-| `loop.record_iteration`                    | Append structured loop iteration JSONL.                                                                                |
-| `loop.read_iterations`                     | Read loop history with resilient JSONL parsing.                                                                        |
-| `loop.generate_report`                     | Generate Markdown report with flake rate & per-goal analytics.                                                         |
-| `loop.export_junit`                        | Export recorded loop iterations as JUnit XML for CI test tab integration.                                              |
-| `loop.export_html`                         | Export a standalone HTML evidence report with flake metrics and artifact links.                                        |
-| `ci.collect_artifact_manifest`             | Build CI artifact manifest.                                                                                            |
-| `ci.write_github_step_summary`             | Write GitHub step summary.                                                                                             |
-| `ci.comment_pr`                            | Comment on a PR.                                                                                                       |
-| `ci.create_github_annotations`             | Create GitHub annotation JSON/workflow commands.                                                                       |
-| `policy.list_tools`                        | Return runtime tool list with risk policies and approval requirements.                                                 |
-| `orchestrator.run_android_validation_loop` | Stateful, resumable (`resume: true`, `stateId`) Android build-install-Appium-verify loop.                              |
-| `orchestrator.run_ios_validation_loop`     | Stateful, resumable (`resume: true`, `stateId`) iOS simulator build-install-Appium-verify loop.                        |
-| `orchestrator.run_parallel_validation`     | Concurrent multi-device Android/iOS validation orchestrator with bounded worker pool and isolated per-target `runId`s. |
+| Tool                                       | Purpose                                                                                                                              |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `flow.analyze_from_code`                   | Syntax-aware AST-backed source-flow & i18n discovery (Flutter/Dart, React Native/TS/JS, Expo Router, Compose/Kotlin, SwiftUI/UIKit). |
+| `flow.generate_test_scenarios`             | AI-ready scenario candidates from source analysis.                                                                                   |
+| `flow.select_scenarios_for_diff`           | Diff-based selective test targeting from `git diff` / changed files.                                                                 |
+| `flow.run_script`                          | High-level flow DSL runner.                                                                                                          |
+| `flow.record_checkpoint`                   | Persist a weighted, noise-filtered runtime checkpoint (supports single `actionToNext` or multi-step `actionsToNext`).                |
+| `flow.record_test_run`                     | Mark a checkpoint path as passed or failed.                                                                                          |
+| `flow.plan_replay`                         | Plan replay to a checkpoint without executing.                                                                                       |
+| `flow.replay_to_checkpoint`                | Closed-loop self-healing replay with `fallbackLocators` and optional `autoDismissAlerts`.                                            |
+| `flow.read_memory`, `flow.clear_memory`    | Inspect or reset flow memory.                                                                                                        |
+| `loop.record_iteration`                    | Append structured loop iteration JSONL.                                                                                              |
+| `loop.read_iterations`                     | Read loop history with resilient JSONL parsing.                                                                                      |
+| `loop.generate_report`                     | Generate Markdown report with flake rate & per-goal analytics.                                                                       |
+| `loop.export_junit`                        | Export recorded loop iterations as JUnit XML for CI test tab integration.                                                            |
+| `loop.export_html`                         | Export a standalone HTML evidence report with flake metrics and artifact links.                                                      |
+| `ci.collect_artifact_manifest`             | Build CI artifact manifest.                                                                                                          |
+| `ci.write_github_step_summary`             | Write GitHub step summary.                                                                                                           |
+| `ci.comment_pr`                            | Comment on a PR.                                                                                                                     |
+| `ci.create_github_annotations`             | Create GitHub annotation JSON/workflow commands.                                                                                     |
+| `policy.list_tools`                        | Return runtime tool list with risk policies and approval requirements.                                                               |
+| `orchestrator.run_android_validation_loop` | Stateful, resumable (`resume: true`, `stateId`) Android build-install-Appium-verify loop.                                            |
+| `orchestrator.run_ios_validation_loop`     | Stateful, resumable (`resume: true`, `stateId`) iOS simulator build-install-Appium-verify loop.                                      |
+| `orchestrator.run_parallel_validation`     | Concurrent multi-device Android/iOS validation orchestrator with bounded worker pool and isolated per-target `runId`s.               |
 
 ## Critical Tool Contracts
 

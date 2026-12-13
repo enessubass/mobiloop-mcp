@@ -18,15 +18,16 @@ Today, MobiLoop provides guarded build-test-verify loops and evidence-based fail
 
 ## Highlights
 
-- **Evidence-first mobile loops**: build logs, screenshots, video recordings (`.mp4`), Appium XML source, logcat/simulator logs, API & captured network responses, masked screenshot diffs (`ignoreRegions`), Android memory/jank metrics, flake analytics, JUnit XML, and HTML reports.
+- **122 guarded MCP tools across 12 domain servers**: evidence-first build logs, screenshots, video recordings (`.mp4`), Appium XML source, logcat/simulator logs, API & captured network responses, masked screenshot diffs (`ignoreRegions`), Android memory/jank metrics, flake analytics, JUnit XML, and HTML reports.
+- **Hot-reload inner loops**: managed Flutter and React Native Metro dev sessions (`build.start_dev_session`, `build.hot_reload`, `build.stop_dev_session`) for sub-second agent edit-reload-observe cycles.
 - **Android, iOS simulator, and physical iOS coverage**: Android `adb`/emulator tools, iOS `xcrun simctl`/`xcodebuild` tools, and physical iOS `xcrun devicectl` tools (`list_physical_devices`, `install_physical_device_app`, `launch_physical_device_app`).
 - **Production Appium UI automation**: semantic taps, typing, long-press, scroll-until-visible, native/WebView context switching, system alert handling, app lifecycle control, screen recording, and opt-in `includeImage: true` MCP `ImageContent`.
 - **Resumable & parallel orchestrators**: stateful `resume: true` Android/iOS validation loops with `AbortSignal` cancellation, live MCP progress notifications, and `orchestrator.run_parallel_validation` for bounded concurrent multi-device runs with isolated per-target `runId`s.
-- **Self-healing flow memory & diff targeting**: weighted noise-filtered checkpoints, fallback-locator self-healing replay, `flow.select_scenarios_for_diff` PR test targeting, and multi-line source-flow + i18n analysis across Flutter, React Native, Expo, Android, and iOS.
+- **Self-healing flow memory & AST source-flow analysis**: syntax-aware AST + i18n source-flow discovery (Flutter, React Native, Expo, Android, iOS), `flow.select_scenarios_for_diff` PR test targeting, weighted noise-filtered checkpoints, and fallback-locator self-healing replay.
 - **Local HTTP network capture & API assertions**: loopback allowlisted capture proxy (`verify.start_network_capture` / `stop_network_capture` / `assert_captured_requests`) plus structured JSONPath, header, duration, and GraphQL assertions.
 - **Built-in OWASP MASVS mobile security suite**: MASVS/CWE static scanning, lockfile dependency auditing (`security.scan_dependencies`), bounded APK/AAB/IPA inspection (`security.inspect_binary`), Android runtime checks (`security.check_runtime_android`), release gating, and SARIF 2.1.0 export.
-- **Modern MCP protocol & transports**: stdio and Streamable HTTP (`mobiloop serve-http`), MCP Resources (`mobiloop://artifacts/...`), curated MCP Prompts, tool annotations, `MOBILOOP_TOOL_PROFILE` filtering, `executionMode` (`interactive|ci`), and optional HMAC-signed approvals.
-- **Redaction & guardrails by default**: workspace-only reads/searches/patches, forbidden secret paths, SSRF redirect blocking, guarded branches (`feature/ai-*`), and redaction of secrets/PII across text artifacts and MCP/CLI responses.
+- **Modern MCP protocol, elicitation & transports**: stdio and Streamable HTTP (`mobiloop serve-http`), MCP Resources (`mobiloop://artifacts/...`), curated MCP Prompts, tool annotations, native MCP elicitation human approvals, `MOBILOOP_TOOL_PROFILE` filtering, `executionMode` (`interactive|ci`), and optional HMAC-signed approvals.
+- **Redaction, guardrails & provenance-attested publishing**: workspace-only reads/searches/patches, forbidden secret paths, SSRF redirect blocking, guarded branches (`feature/ai-*`), redaction of secrets/PII across text artifacts and MCP/CLI responses, plus an OIDC npm `--provenance` publish workflow (`.github/workflows/publish-npm.yml`).
 - **Docker-ready & composable binaries**: run everything as one server, split by responsibility (`mobiloop-*-mcp`), or run over Streamable HTTP while keeping mobile SDKs and devices on the host or runner.
 - **Portable mobile QA skill**: an MIT-licensed [agent skill](docs/SKILLS.md) for planning tests, collecting evidence, and running bounded fix-and-retest workflows with the existing tools.
 
@@ -121,7 +122,7 @@ node dist/src/cli.js setup --workspace /absolute/path/to/mobile/app --client cod
 node dist/src/cli.js doctor --workspace /absolute/path/to/mobile/app --target android
 ```
 
-Clients: `codex`, `claude`, `cursor`, `vscode`, `windsurf`, `antigravity`, `generic`. Use `--dry-run` to preview. Default setup preserves other servers, backs up changed files, and does not install SDKs or modify app data. NPM registry publication is not enabled; these commands use the built checkout.
+Clients: `codex`, `claude`, `cursor`, `vscode`, `windsurf`, `antigravity`, `generic`. Use `--dry-run` to preview. Default setup preserves other servers, backs up changed files, and does not install SDKs or modify app data. Release publication to npm uses the provenance-attested workflow in [`.github/workflows/publish-npm.yml`](.github/workflows/publish-npm.yml) (`dry_run` enabled by default for manual runs); the commands above run directly from a built checkout.
 
 Optional private prerequisite preparation (never global npm/SDK upgrades):
 
@@ -820,6 +821,9 @@ Typical contents:
 - `build.build_release_candidate`
 - `build.build_aab`
 - `build.build_flutter_ios_simulator`
+- `build.start_dev_session`
+- `build.hot_reload`
+- `build.stop_dev_session`
 - `build.collect_build_logs`
 
 ### Security
@@ -1047,6 +1051,7 @@ The Dockerfile also runs the test suite during image build.
 - [docs/releases/v0.1.0-alpha.12.md](docs/releases/v0.1.0-alpha.12.md)
 - [.github/workflows/android-fixture-e2e.yml](.github/workflows/android-fixture-e2e.yml)
 - [.github/workflows/deploy-pages.yml](.github/workflows/deploy-pages.yml)
+- [.github/workflows/publish-npm.yml](.github/workflows/publish-npm.yml)
 - [examples/android-validation-loop.json](examples/android-validation-loop.json)
 - [examples/flutter-ios-validation-loop.json](examples/flutter-ios-validation-loop.json)
 - [examples/flow-memory-replay.json](examples/flow-memory-replay.json)

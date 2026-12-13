@@ -66,7 +66,11 @@ try {
   );
   await client.connect(new StdioClientTransport({ ...mobiloop, cwd: app, stderr: "pipe" }));
   const tools = await client.listTools();
-  assert.equal(tools.tools.length, 83);
+  assert.equal(tools.tools.length, 119);
+  const prompts = await client.listPrompts();
+  assert.ok(prompts.prompts.length >= 4);
+  const resources = await client.listResources();
+  assert.ok(Array.isArray(resources.resources));
   const response = await client.callTool({ name: "security.scan_source", arguments: {} });
   assert.notEqual(response.isError, true);
   const denied = await client.callTool({

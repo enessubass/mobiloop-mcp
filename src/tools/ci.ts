@@ -22,11 +22,21 @@ export function ciTools(): McpTool[] {
       async handler(_input, { config }) {
         const root = artifactRoot(config);
         const files = await listFiles(root);
+        const totalBytes = files.reduce((sum, entry) => sum + entry.bytes, 0);
+        const byGroup: Record<string, number> = {};
+        for (const entry of files) {
+          const relative = path.relative(root, entry.path);
+          const segments = relative.split(path.sep).filter(Boolean);
+          const group = segments.length > 1 ? segments[0] : "root";
+          byGroup[group] = (byGroup[group] ?? 0) + 1;
+        }
         const manifest = {
           generatedAt: new Date().toISOString(),
           artifactsDir: config.artifactsDir,
           artifactRoot: root,
           runId: config.runId,
+          totalBytes,
+          byGroup,
           files
         };
         const manifestPath = await writeArtifactText(
@@ -36,7 +46,7 @@ export function ciTools(): McpTool[] {
           "json",
           JSON.stringify(manifest, null, 2)
         );
-        return jsonResponse({ manifestPath, files: files.length });
+        return jsonResponse({ manifestPath, files: files.length, totalBytes, byGroup });
       }
     },
     {
@@ -98,16 +108,18 @@ export function ciTools(): McpTool[] {
     },
     {
       name: "ci.create_github_annotations",
-      description: "Emit GitHub Actions warning/error annotations from findings.",
+      description:
+        "Format GitHub Actions warning/error annotations from findings and write them to an artifact file without writing to process.stdout (preserving MCP stdio JSON-RPC). In GitHub Actions, cat the returned artifactPath or emit lines via CLI.",
       inputSchema: objectSchema(
         {
           level: stringSchema,
           title: stringSchema,
-          findings: arraySchema(stringSchema)
+          findings: arraySchema(stringSchema),
+          outputPath: stringSchema
         },
         ["findings"]
       ),
-      async handler(input) {
+      async handler(input, { config }) {
         const args = asObject(input);
         const level = optionalString(args, "level") ?? "warning";
         if (!["notice", "warning", "error"].includes(level)) {
@@ -118,7 +130,24 @@ export function ciTools(): McpTool[] {
         const lines = findings.map(
           (finding) => `::${level} title=${escapeAnnotation(title)}::${escapeAnnotation(finding)}`
         );
-        return jsonResponse({ emitted: lines });
+        const rawContent = lines.length > 0 ? `${lines.join("\n")}\n` : "";
+        const outputPath = optionalString(args, "outputPath");
+        let artifactPath: string;
+        if (outputPath) {
+          artifactPath = resolveWorkspacePathAllowArtifacts(config, outputPath);
+          await fs.mkdir(path.dirname(artifactPath), { recursive: true });
+          const content = config.redactArtifacts ? redactText(rawContent) : rawContent;
+          await fs.writeFile(artifactPath, content, "utf8");
+        } else {
+          artifactPath = await writeArtifactText(
+            config,
+            "ci",
+            "github-annotations",
+            "txt",
+            rawContent
+          );
+        }
+        return jsonResponse({ emitted: lines, artifactPath });
       }
     }
   ];

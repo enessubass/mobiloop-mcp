@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Added explicit `bootstrap` and `setup --install-missing` prerequisite preparation with private Appium/driver and Android SDK installations, version/checksum pins, separate Android license consent, and no global toolchain upgrades.
+- Added atomic managed profiles, safe rollback of new files after partial failures, isolated npm/home/SDK preferences, download/archive guards, cache ownership/lock checks, and installer process-tree timeout cleanup.
+- Kept default setup/doctor unchanged for prerequisites; `doctor --managed-tools` explicitly selects private toolchains. Full Xcode, Java, framework SDKs, emulator images and device readiness remain separate requirements.
+- Added failure-injection, configuration-preservation, archive-safety and process-cleanup regression coverage, plus an explicit real private Appium installation smoke test.
+
 ## 0.1.0-alpha.15 - 2026-10-15
 
 - Added project-local `mobiloop setup` for Codex, Claude Code, Cursor, VS Code/Copilot, and generic MCP configurations, with bundled skill installation, previews, backups, conflict/symlink guards, and idempotency.

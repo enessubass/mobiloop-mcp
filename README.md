@@ -18,19 +18,16 @@ Today, MobiLoop provides guarded build-test-verify loops and evidence-based fail
 
 ## Highlights
 
-- **Evidence-first mobile loops**: build logs, screenshots, Appium XML source, logcat/simulator logs, API responses, screenshot diffs, and iteration records.
-- **Android and iOS tool split**: Android `adb`/emulator tools and iOS `xcrun simctl`/`xcodebuild` tools are separated.
-- **Appium UI automation**: semantic taps, typing, swipes, back navigation, visibility assertions, screenshots, and accessibility summaries.
-- **Flow memory**: record runtime screen checkpoints, remember the latest passing path, and auto-replay stable setup steps to a target checkpoint.
-- **Scenario generation and flow DSL**: scan source for candidate E2E scenarios, then run high-level JSON flows with wait/tap/type/assert/evidence steps.
-- **Source-flow analysis**: scan Flutter, React Native, Android, and iOS source for screen, route, transition, and visible-text candidates.
-- **Root-cause classification**: classify logcat evidence into app bugs, automation errors, missing environment, remote rules, and test-data issues.
-- **Server-side approval gate**: secure mode requires valid approval payloads for high-impact tools.
-- **Built-in mobile security loop**: scan source and platform settings, generate a test plan, compare fixes, and gate release decisions without another scanner package.
-- **Redaction by default**: redact common secrets, bearer tokens, API keys, emails, and phone numbers from text artifacts, command output, and MCP/CLI text responses.
-- **Guarded code tools**: workspace-only reads/searches/patches, forbidden secret paths, guarded branches, commits, and PR creation.
-- **Docker-ready MCP runtime**: package the Node MCP server in Docker while keeping mobile SDKs, emulators, devices, and Appium on the host or runner.
-- **Composable binaries**: run everything as one server or split each responsibility into its own MCP server.
+- **Evidence-first mobile loops**: build logs, screenshots, video recordings (`.mp4`), Appium XML source, logcat/simulator logs, API & captured network responses, masked screenshot diffs (`ignoreRegions`), Android memory/jank metrics, flake analytics, JUnit XML, and HTML reports.
+- **Android, iOS simulator, and physical iOS coverage**: Android `adb`/emulator tools, iOS `xcrun simctl`/`xcodebuild` tools, and physical iOS `xcrun devicectl` tools (`list_physical_devices`, `install_physical_device_app`, `launch_physical_device_app`).
+- **Production Appium UI automation**: semantic taps, typing, long-press, scroll-until-visible, native/WebView context switching, system alert handling, app lifecycle control, screen recording, and opt-in `includeImage: true` MCP `ImageContent`.
+- **Resumable & parallel orchestrators**: stateful `resume: true` Android/iOS validation loops with `AbortSignal` cancellation, live MCP progress notifications, and `orchestrator.run_parallel_validation` for bounded concurrent multi-device runs with isolated per-target `runId`s.
+- **Self-healing flow memory & diff targeting**: weighted noise-filtered checkpoints, fallback-locator self-healing replay, `flow.select_scenarios_for_diff` PR test targeting, and multi-line source-flow + i18n analysis across Flutter, React Native, Expo, Android, and iOS.
+- **Local HTTP network capture & API assertions**: loopback allowlisted capture proxy (`verify.start_network_capture` / `stop_network_capture` / `assert_captured_requests`) plus structured JSONPath, header, duration, and GraphQL assertions.
+- **Built-in OWASP MASVS mobile security suite**: MASVS/CWE static scanning, lockfile dependency auditing (`security.scan_dependencies`), bounded APK/AAB/IPA inspection (`security.inspect_binary`), Android runtime checks (`security.check_runtime_android`), release gating, and SARIF 2.1.0 export.
+- **Modern MCP protocol & transports**: stdio and Streamable HTTP (`mobiloop serve-http`), MCP Resources (`mobiloop://artifacts/...`), curated MCP Prompts, tool annotations, `MOBILOOP_TOOL_PROFILE` filtering, `executionMode` (`interactive|ci`), and optional HMAC-signed approvals.
+- **Redaction & guardrails by default**: workspace-only reads/searches/patches, forbidden secret paths, SSRF redirect blocking, guarded branches (`feature/ai-*`), and redaction of secrets/PII across text artifacts and MCP/CLI responses.
+- **Docker-ready & composable binaries**: run everything as one server, split by responsibility (`mobiloop-*-mcp`), or run over Streamable HTTP while keeping mobile SDKs and devices on the host or runner.
 - **Portable mobile QA skill**: an MIT-licensed [agent skill](docs/SKILLS.md) for planning tests, collecting evidence, and running bounded fix-and-retest workflows with the existing tools.
 
 ## What This Is
@@ -124,7 +121,15 @@ node dist/src/cli.js setup --workspace /absolute/path/to/mobile/app --client cod
 node dist/src/cli.js doctor --workspace /absolute/path/to/mobile/app --target android
 ```
 
-Clients: `codex`, `claude`, `cursor`, `vscode`, `generic`. Use `--dry-run` to preview. Setup preserves other servers, backs up changed files, and does not install SDKs or modify app data. See [installation](docs/INSTALLATION.md) for Windows, upgrades, and prerequisites. NPM registry publication is not enabled; these commands use the built checkout.
+Clients: `codex`, `claude`, `cursor`, `vscode`, `windsurf`, `antigravity`, `generic`. Use `--dry-run` to preview. Default setup preserves other servers, backs up changed files, and does not install SDKs or modify app data. NPM registry publication is not enabled; these commands use the built checkout.
+
+Optional private prerequisite preparation (never global npm/SDK upgrades):
+
+```bash
+node dist/src/cli.js setup --workspace /absolute/path/to/mobile/app --client codex --install-missing --target android --yes
+```
+
+Working tools are reused. Missing Appium/drivers and Android SDK tools are installed in a private cache only after explicit opt-in. A new Android SDK additionally requires `--accept-android-licenses` after reviewing Google's terms; `--yes` alone does not accept them. Failed steps do not activate partial tools or rewrite existing MCP configuration. Xcode, Java, framework SDKs, simulator images, and device readiness remain separate. See [installation](docs/INSTALLATION.md) for scope, previews, recovery, iOS, and Windows.
 
 Run the all-in-one MCP server:
 
@@ -138,6 +143,17 @@ For development:
 ```bash
 npm run dev
 ```
+
+### Streamable HTTP Transport
+
+Serve MobiLoop over Streamable HTTP (loopback-only by default, with optional bearer token auth via `--token` or `MOBILOOP_HTTP_TOKEN` and profile scoping via `--profile`):
+
+```bash
+MOBILOOP_WORKSPACE_ROOT=/absolute/path/to/mobile/app \
+node dist/src/cli.js serve-http --host 127.0.0.1 --port 3333 --profile qa
+```
+
+MCP Resources (`mobiloop://artifacts/...`), curated Prompts (`mobile-qa-smoke`, `mobile-security-audit`, `mobile-fix-and-retest`, `mobile-release-readiness`), tool annotations, progress notifications, and `AbortSignal` cancellation are available across both stdio and Streamable HTTP transports.
 
 ## CLI Fallback
 
@@ -298,30 +314,32 @@ export MOBILOOP_CONFIG=/absolute/path/to/mobiloop.config.json
 
 Common fields:
 
-| Field                  | Default                         | Purpose                                                                 |
-| ---------------------- | ------------------------------- | ----------------------------------------------------------------------- |
-| `securityMode`         | `secure`                        | Secure ignores project-local config; trusted enables explicit overrides |
-| `workspaceRoot`        | current working directory       | Mobile app workspace the MCP server may access                          |
-| `artifactsDir`         | `.mobiloop`                     | Evidence, logs, screenshots, reports, flow memory                       |
-| `runId`                | unset                           | Optional run identifier; writes artifacts under `.mobiloop/runs/<id>`   |
-| `maxCommandMs`         | `120000`                        | Default command timeout                                                 |
-| `maxOutputBytes`       | `1048576`                       | Output cap for command tools                                            |
-| `maxFixAttempts`       | `3`                             | Suggested fix-loop limit                                                |
-| `maxTestIterations`    | `5`                             | Orchestrator loop limit                                                 |
-| `maxRuntimeMinutes`    | `30`                            | Suggested total runtime limit                                           |
-| `allowedBranchPattern` | `^feature/ai-[A-Za-z0-9._/-]+$` | Branches where commit tools are allowed                                 |
-| `appiumServerUrl`      | `http://127.0.0.1:4723`         | Trusted-mode Appium endpoint; secure mode uses host environment         |
-| `adbPath`              | `adb`                           | Android Debug Bridge path                                               |
-| `emulatorPath`         | `emulator`                      | Android emulator CLI path                                               |
-| `xcrunPath`            | `xcrun`                         | iOS simulator CLI path                                                  |
-| `xcodebuildPath`       | `xcodebuild`                    | Xcode build CLI path                                                    |
-| `sqlitePath`           | `sqlite3`                       | SQLite CLI path for read-only assertions                                |
-| `apiAllowlist`         | localhost only                  | URLs allowed for API verification                                       |
-| `appiumAllowlist`      | localhost only                  | Trusted-mode Appium origin allowlist                                    |
-| `forbiddenPathGlobs`   | secret-like defaults            | Files blocked from read/write operations                                |
-| `toolPolicies`         | built-in defaults               | Trusted-mode per-tool risk and approval metadata overrides              |
-| `requireApproval`      | `true` in secure mode           | Require approval payloads for high-impact tools                         |
-| `redactArtifacts`      | `true`                          | Redact common secrets and PII from text artifacts and text responses    |
+| Field                  | Default                         | Purpose                                                                     |
+| ---------------------- | ------------------------------- | --------------------------------------------------------------------------- |
+| `securityMode`         | `secure`                        | Secure ignores project-local config; trusted enables explicit overrides     |
+| `workspaceRoot`        | current working directory       | Mobile app workspace the MCP server may access                              |
+| `artifactsDir`         | `.mobiloop`                     | Evidence, logs, screenshots, reports, flow memory                           |
+| `runId`                | unset                           | Optional run identifier; writes artifacts under `.mobiloop/runs/<id>`       |
+| `maxCommandMs`         | `120000`                        | Default command timeout                                                     |
+| `maxOutputBytes`       | `1048576`                       | Output cap for command tools                                                |
+| `maxFixAttempts`       | `3`                             | Suggested fix-loop limit                                                    |
+| `maxTestIterations`    | `5`                             | Orchestrator loop limit                                                     |
+| `maxRuntimeMinutes`    | `30`                            | Suggested total runtime limit                                               |
+| `allowedBranchPattern` | `^feature/ai-[A-Za-z0-9._/-]+$` | Branches where commit tools are allowed                                     |
+| `appiumServerUrl`      | `http://127.0.0.1:4723`         | Trusted-mode Appium endpoint; secure mode uses host environment             |
+| `adbPath`              | `adb`                           | Android Debug Bridge path                                                   |
+| `emulatorPath`         | `emulator`                      | Android emulator CLI path                                                   |
+| `xcrunPath`            | `xcrun`                         | iOS simulator CLI path                                                      |
+| `xcodebuildPath`       | `xcodebuild`                    | Xcode build CLI path                                                        |
+| `sqlitePath`           | `sqlite3`                       | SQLite CLI path for read-only assertions                                    |
+| `apiAllowlist`         | localhost only                  | URLs allowed for API verification                                           |
+| `appiumAllowlist`      | localhost only                  | Trusted-mode Appium origin allowlist                                        |
+| `forbiddenPathGlobs`   | secret-like defaults            | Files blocked from read/write operations                                    |
+| `toolPolicies`         | built-in defaults               | Trusted-mode per-tool risk and approval metadata overrides                  |
+| `toolProfile`          | `all`                           | Narrow exposed tools (`all`, `qa`, `android`, `ios`, `security`, `minimal`) |
+| `executionMode`        | `interactive`                   | Enforce CI vs interactive tool policy (`interactive`, `ci`)                 |
+| `requireApproval`      | `true` in secure mode           | Require approval payloads for high-impact tools                             |
+| `redactArtifacts`      | `true`                          | Redact common secrets and PII from text artifacts and text responses        |
 
 `MOBILOOP_ARTIFACTS_DIR` may point to a dedicated host-controlled evidence mount, such as `/artifacts` in the read-only Docker security server.
 
@@ -331,6 +349,8 @@ Environment variables override selected fields:
 export MOBILOOP_WORKSPACE_ROOT=/absolute/path/to/mobile/app
 export APPIUM_SERVER_URL=http://127.0.0.1:4723
 export MOBILOOP_RUN_ID=local-login-smoke
+export MOBILOOP_TOOL_PROFILE=all
+export MOBILOOP_EXECUTION_MODE=interactive
 export MOBILOOP_REQUIRE_APPROVAL=true
 export MOBILOOP_SECURITY_MODE=secure
 ```
@@ -798,24 +818,36 @@ Typical contents:
 - `build.run_unit_tests`
 - `build.build_debug_apk`
 - `build.build_release_candidate`
+- `build.build_aab`
+- `build.build_flutter_ios_simulator`
 - `build.collect_build_logs`
 
 ### Security
 
 - `security.scan_source`
+- `security.scan_dependencies`
+- `security.inspect_binary`
+- `security.check_runtime_android`
 - `security.generate_test_plan`
 - `security.compare_scans`
 - `security.release_gate`
+- `security.export_sarif`
 
 ### Android Device
 
 - `device.list_devices`
+- `device.list_avds`
 - `device.start_emulator`
 - `device.stop_emulator`
 - `device.install_app`
 - `device.uninstall_app`
 - `device.clear_app_data`
 - `device.grant_permissions`
+- `device.open_deep_link`
+- `device.reverse_port`
+- `device.set_location`
+- `device.launch_app`
+- `device.stop_app`
 - `device.capture_screenshot`
 - `device.pull_logs`
 
@@ -824,11 +856,18 @@ Typical contents:
 - `ios.list_simulators`
 - `ios.boot_simulator`
 - `ios.shutdown_simulator`
+- `ios.erase_simulator`
 - `ios.build_app`
 - `ios.install_app`
 - `ios.launch_app`
+- `ios.open_url`
+- `ios.set_privacy`
+- `ios.set_location`
 - `ios.capture_screenshot`
 - `ios.collect_logs`
+- `ios.list_physical_devices`
+- `ios.install_physical_device_app`
+- `ios.launch_physical_device_app`
 
 ### Appium
 
@@ -837,13 +876,23 @@ Typical contents:
 - `appium.observe_screen`
 - `appium.get_page_source`
 - `appium.get_accessibility_tree`
+- `appium.get_window_size`
+- `appium.list_contexts`
+- `appium.switch_context`
 - `appium.tap_by_text`
 - `appium.tap_by_accessibility_id`
 - `appium.tap_by_resource_id`
 - `appium.tap_coordinates`
+- `appium.long_press`
 - `appium.type_text`
+- `appium.hide_keyboard`
 - `appium.swipe`
+- `appium.scroll_until_visible`
 - `appium.go_back`
+- `appium.handle_alert`
+- `appium.app_lifecycle`
+- `appium.start_recording_screen`
+- `appium.stop_recording_screen`
 - `appium.wait_for_visible`
 - `appium.assert_visible`
 - `appium.assert_not_visible`
@@ -854,7 +903,11 @@ Typical contents:
 - `verify.assert_no_crash_in_logcat`
 - `verify.assert_appium_session_healthy`
 - `verify.assert_api_response`
+- `verify.start_network_capture`
+- `verify.stop_network_capture`
+- `verify.assert_captured_requests`
 - `verify.collect_evidence`
+- `verify.collect_performance_metrics`
 - `verify.assert_navigation_reached`
 - `verify.assert_accessibility_labels`
 - `verify.assert_screenshot_diff`
@@ -865,6 +918,7 @@ Typical contents:
 
 - `flow.analyze_from_code`
 - `flow.generate_test_scenarios`
+- `flow.select_scenarios_for_diff`
 - `flow.run_script`
 - `flow.record_checkpoint`
 - `flow.record_test_run`
@@ -878,6 +932,8 @@ Typical contents:
 - `loop.record_iteration`
 - `loop.read_iterations`
 - `loop.generate_report`
+- `loop.export_junit`
+- `loop.export_html`
 
 ### CI
 
@@ -894,6 +950,7 @@ Typical contents:
 
 - `orchestrator.run_android_validation_loop`
 - `orchestrator.run_ios_validation_loop`
+- `orchestrator.run_parallel_validation`
 
 ## Troubleshooting
 

@@ -16,3 +16,17 @@ test("the mobile QA skill references callable MobiLoop tools", async () => {
     assert.ok(registered.has(name), `Skill refers to an unavailable tool: ${name}`);
   }
 });
+
+test("the mobile QA skill keeps numbered run steps separated and mentions checkpoints and inline images", async () => {
+  const skill = await fs.readFile(
+    path.join(process.cwd(), "skills", "mobiloop-mobile-qa", "SKILL.md"),
+    "utf8"
+  );
+  assert.match(skill, /^1\. /m);
+  assert.match(skill, /^2\. /m);
+  assert.match(skill, /^3\. /m);
+  assert.match(skill, /^4\. Establish the run's limits/m);
+  assert.ok(skill.includes("`flow.record_checkpoint`"));
+  assert.ok(skill.includes("`flow.replay_to_checkpoint`"));
+  assert.ok(skill.includes("`includeImage: true`"));
+});

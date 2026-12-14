@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability Report
+    url: https://github.com/enessubass/mobiloop-mcp/blob/main/SECURITY.md
+    about: Please report security issues privately using SECURITY.md instead of opening a public issue.
+  - name: Documentation & Tool Reference
+    url: https://enessubass.github.io/mobiloop-mcp/
+    about: Browse setup guides, tool policies, and architecture docs.

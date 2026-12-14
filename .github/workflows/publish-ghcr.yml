@@ -159,10 +159,13 @@ jobs:
           zip -qr ../dist-release/mobiloop-mobile-qa.zip mobiloop-mobile-qa
           cd ../dist-release
           sha256sum *.tgz *.zip > SHA256SUMS
-      - name: Create immutable prerelease assets
+      - name: Create immutable release assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="$(node -p "require('./package.json').version")"
-          gh release create "$GITHUB_REF_NAME" dist-release/* --verify-tag --prerelease \
-            --title "MobiLoop ${version}" --notes-file "docs/releases/v${version}.md"
+          release_args=(--verify-tag --title "MobiLoop ${version}" --notes-file "docs/releases/v${version}.md")
+          if [[ "$version" == *-* ]]; then
+            release_args+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" dist-release/* "${release_args[@]}"

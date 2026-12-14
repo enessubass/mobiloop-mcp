@@ -1,0 +1,25 @@
+name: Feature Request
+description: Propose a new MCP tool, platform capability, or security check.
+title: "[feat]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Use Case
+      description: What mobile QA, build, or AppSec workflow does this unlock?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the tool contract, guardrails, or CLI behavior you have in mind.
+    validations:
+      required: true
+  - type: checkboxes
+    id: security
+    attributes:
+      label: Security & Approval Impact
+      options:
+        - label: This feature mutates device state, workspace files, or network endpoints and should require approval in secure mode.

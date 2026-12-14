@@ -1,0 +1,45 @@
+name: Bug Report
+description: Report a bug in MobiLoop MCP tools, CLI, setup, bootstrap, or documentation.
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the bug, expected behavior, and actual behavior.
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Host OS
+      options:
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux
+        - Windows
+        - Docker container
+    validations:
+      required: true
+  - type: dropdown
+    id: target
+    attributes:
+      label: Mobile Target
+      options:
+        - Android physical device
+        - Android emulator
+        - iOS simulator
+        - iOS physical device (devicectl)
+        - Static / CLI / MCP server only
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction & Doctor Output
+      description: Include the command/tool invoked and redacted `mobiloop doctor` output.
+      placeholder: |
+        node dist/src/cli.js doctor --workspace /path/to/app --target android
+    validations:
+      required: true

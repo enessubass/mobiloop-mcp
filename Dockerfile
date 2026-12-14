@@ -1,15 +1,4 @@
-FROM node:26-bookworm-slim AS node-base
-
-# Patch the npm CLI bundled by the base image; keep npm available for mobile project tools.
-# Its published manifest retains monorepo-only dev entries, so patch the production graph only.
-RUN npm install --global npm@12.2.0 --ignore-scripts --no-audit --fund=false \
-  && npm --prefix /usr/local/lib/node_modules/npm --workspaces=false pkg delete devDependencies workspaces \
-  && npm install --prefix /usr/local/lib/node_modules/npm --no-save --ignore-scripts \
-    --omit=dev --workspaces=false --package-lock=false --no-audit --fund=false \
-    brace-expansion@5.0.11 undici@6.28.1 \
-  && npm cache clean --force
-
-FROM node-base AS deps
+FROM node:26-bookworm-slim AS deps
 
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -30,15 +19,20 @@ COPY examples/android-validation-loop.json examples/flutter-ios-validation-loop.
 RUN npm test
 RUN npm prune --omit=dev
 
-FROM node-base AS runtime
+FROM node:26-bookworm-slim AS runtime
 
 LABEL io.modelcontextprotocol.server.name="io.github.enessubass/mobiloop-mcp"
 
 ENV NODE_ENV=production
 WORKDIR /app
 
+# Apply Debian security updates and drop package managers unneeded by the runtime MCP server.
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends git ripgrep ca-certificates sqlite3 \
+  && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
+  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ripgrep ca-certificates sqlite3 \
+  && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+    /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+    /opt/yarn* /usr/local/bin/yarn /usr/local/bin/yarnpkg \
   && groupadd --gid 10001 mobiloop \
   && useradd --uid 10001 --gid mobiloop --create-home --shell /usr/sbin/nologin mobiloop \
   && mkdir /workspace /artifacts \

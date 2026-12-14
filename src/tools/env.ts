@@ -66,7 +66,9 @@ export function envTools(): McpTool[] {
           );
         }
         if (target === "all" || target === "flutter") {
-          checks.push(await checkCommand(config, "flutter", ["--version"], true));
+          checks.push(
+            await checkCommand(config, "flutter", ["--version", "--suppress-analytics"], true)
+          );
           checks.push(
             await checkPath("pubspec.yaml", path.join(config.workspaceRoot, "pubspec.yaml"), false)
           );
@@ -399,12 +401,14 @@ async function checkCommand(
   required: boolean
 ): Promise<Check> {
   try {
+    const isFlutter = command === "flutter";
     const result = await runCommand(command, args, {
       cwd: config.workspaceRoot,
       config,
       allowFailure: true,
-      timeoutMs: 10_000,
-      maxOutputBytes: 16_000
+      timeoutMs: isFlutter ? 25_000 : 10_000,
+      maxOutputBytes: 16_000,
+      env: isFlutter ? { FLUTTER_SUPPRESS_ANALYTICS: "true" } : undefined
     });
     const output = `${result.stdout}\n${result.stderr}`
       .trim()

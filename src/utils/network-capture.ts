@@ -432,7 +432,7 @@ async function handleProxyRequest(
     if (!res.headersSent && !res.writableEnded && !res.destroyed) {
       res.statusCode = 502;
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify({ error: "Upstream request failed", detail: errorMessage }));
+      res.end(JSON.stringify({ error: "Upstream request failed" }));
     } else if (!res.writableEnded && !res.destroyed) {
       res.end();
     }

@@ -392,15 +392,21 @@ test("CLI serve-http starts server with --token-env, omits secret from stdout, a
     });
     assert.equal(unauthRes.status, 401);
 
-    const exitCode = await new Promise<number | null>((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error("CLI did not exit on SIGTERM")), 5_000);
-      child.once("exit", (code) => {
-        clearTimeout(timeout);
-        resolve(code);
-      });
-      child.kill("SIGTERM");
-    });
-    assert.equal(exitCode, 0);
+    const exitResult = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+      (resolve, reject) => {
+        const timeout = setTimeout(() => reject(new Error("CLI did not exit on SIGTERM")), 5_000);
+        child.once("exit", (code, signal) => {
+          clearTimeout(timeout);
+          resolve({ code, signal });
+        });
+        child.kill("SIGTERM");
+      }
+    );
+    if (process.platform === "win32") {
+      assert.ok(exitResult.code === 0 || exitResult.signal === "SIGTERM");
+    } else {
+      assert.equal(exitResult.code, 0);
+    }
   } finally {
     if (child.exitCode === null) {
       child.kill("SIGKILL");

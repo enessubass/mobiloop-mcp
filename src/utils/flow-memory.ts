@@ -888,15 +888,19 @@ function flattenLocaleJson(value: unknown, prefix: string, out: Record<string, s
   }
 }
 
+const XML_ENTITIES: Record<string, string> = {
+  "&amp;": "&",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&apos;": "'"
+};
+
 function decodeXmlEntities(value: string): string {
   return value
     .replace(/\\'/g, "'")
     .replace(/\\"/g, '"')
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'");
+    .replace(/&(amp|lt|gt|quot|apos);/g, (entity) => XML_ENTITIES[entity] ?? entity);
 }
 
 function unescapeQuoted(value: string): string {

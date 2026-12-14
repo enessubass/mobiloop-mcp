@@ -12,11 +12,18 @@ const MAX_EXTRACTED = 1024 * 1024 * 1024;
 export async function downloadAndroidTools(url: string, destination: string): Promise<void> {
   const parsed = new URL(url);
   if (
+    parsed.protocol !== "https:" ||
     parsed.origin !== "https://dl.google.com" ||
-    !parsed.pathname.startsWith("/android/repository/")
+    !parsed.pathname.startsWith("/android/repository/") ||
+    parsed.search ||
+    parsed.hash
   )
     throw new Error("Only official Google Android tools downloads are permitted");
-  const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(180_000) });
+  const safeUrl = new URL(parsed.pathname, "https://dl.google.com");
+  const response = await fetch(safeUrl, {
+    redirect: "error",
+    signal: AbortSignal.timeout(180_000)
+  });
   if (!response.ok || !response.body)
     throw new Error(`Android tools download HTTP ${response.status}`);
   if (Number(response.headers.get("content-length")) > MAX_DOWNLOAD)

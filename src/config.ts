@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Ajv2020 } from "ajv/dist/2020.js";
-import { SecurityMode, ServerConfig, ToolPolicy } from "./types.js";
+import { ExecutionMode, SecurityMode, ServerConfig, ToolPolicy, ToolProfile } from "./types.js";
 import { assertApiAllowed } from "./utils/api-allowlist.js";
 import {
   asOptionalBoolean,
@@ -27,7 +27,16 @@ const DEFAULT_FORBIDDEN_PATH_GLOBS = [
   "**/*credential*"
 ];
 
-const DEFAULT_LOCAL_ALLOWLIST = ["http://127.0.0.1:*", "http://localhost:*"];
+const DEFAULT_LOCAL_ALLOWLIST = ["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"];
+const VALID_TOOL_PROFILES = new Set<ToolProfile>([
+  "all",
+  "qa",
+  "android",
+  "ios",
+  "security",
+  "minimal"
+]);
+const VALID_EXECUTION_MODES = new Set<ExecutionMode>(["interactive", "ci"]);
 
 export async function loadConfig(): Promise<ServerConfig> {
   const cwd = process.cwd();
@@ -88,6 +97,17 @@ export async function loadConfig(): Promise<ServerConfig> {
     throw new Error("secure mode requires artifact redaction; use trusted mode to disable it");
   }
 
+  const toolProfile =
+    toolProfileFromEnv() ??
+    (securityMode === "trusted"
+      ? parseToolProfile(asOptionalString(rawConfig, "toolProfile"))
+      : "all");
+  const executionMode =
+    executionModeFromEnv() ??
+    (securityMode === "trusted"
+      ? parseExecutionMode(asOptionalString(rawConfig, "executionMode"))
+      : "interactive");
+
   return {
     securityMode,
     workspaceRoot,
@@ -124,6 +144,8 @@ export async function loadConfig(): Promise<ServerConfig> {
         ? asOptionalStringArray(rawConfig, "forbiddenPathGlobs")
         : undefined) ?? DEFAULT_FORBIDDEN_PATH_GLOBS,
     toolPolicies: securityMode === "trusted" ? parseToolPolicies(rawConfig) : {},
+    toolProfile,
+    executionMode,
     requireApproval,
     redactArtifacts
   };
@@ -181,6 +203,38 @@ function securityModeFromEnv(): SecurityMode | undefined {
 function parseSecurityMode(value: string): SecurityMode {
   if (value === "secure" || value === "trusted") return value;
   throw new Error("securityMode must be secure or trusted");
+}
+
+function toolProfileFromEnv(): ToolProfile | undefined {
+  const raw = process.env.MOBILOOP_TOOL_PROFILE;
+  if (raw === undefined || raw.trim() === "") return undefined;
+  const normalized = raw.trim().toLowerCase() as ToolProfile;
+  if (VALID_TOOL_PROFILES.has(normalized)) return normalized;
+  throw new Error(`MOBILOOP_TOOL_PROFILE must be one of: ${[...VALID_TOOL_PROFILES].join(", ")}`);
+}
+
+function parseToolProfile(value: string | undefined): ToolProfile {
+  if (value === undefined || value.trim() === "") return "all";
+  const normalized = value.trim().toLowerCase() as ToolProfile;
+  if (VALID_TOOL_PROFILES.has(normalized)) return normalized;
+  throw new Error(`toolProfile must be one of: ${[...VALID_TOOL_PROFILES].join(", ")}`);
+}
+
+function executionModeFromEnv(): ExecutionMode | undefined {
+  const raw = process.env.MOBILOOP_EXECUTION_MODE;
+  if (raw === undefined || raw.trim() === "") return undefined;
+  const normalized = raw.trim().toLowerCase() as ExecutionMode;
+  if (VALID_EXECUTION_MODES.has(normalized)) return normalized;
+  throw new Error(
+    `MOBILOOP_EXECUTION_MODE must be one of: ${[...VALID_EXECUTION_MODES].join(", ")}`
+  );
+}
+
+function parseExecutionMode(value: string | undefined): ExecutionMode {
+  if (value === undefined || value.trim() === "") return "interactive";
+  const normalized = value.trim().toLowerCase() as ExecutionMode;
+  if (VALID_EXECUTION_MODES.has(normalized)) return normalized;
+  throw new Error(`executionMode must be one of: ${[...VALID_EXECUTION_MODES].join(", ")}`);
 }
 
 function parseToolPolicies(

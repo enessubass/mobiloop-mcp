@@ -27,7 +27,7 @@ jobs:
             node: 26
           - os: windows-latest
             node: 22
-          - os: macos-latest
+          - os: macos-15
             node: 22
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20

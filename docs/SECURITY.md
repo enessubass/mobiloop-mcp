@@ -66,6 +66,8 @@ Text artifacts, command text output, and MCP/CLI text responses are redacted by 
 
 MCP clients should still apply their own approval policy for high-impact actions such as dependency install, emulator launch, device install, commit, push, and PR creation.
 
+The optional host CLI `bootstrap` / `setup --install-missing` is a separate explicit installation action, not an MCP approval bypass. It uses a user-owned private cache, isolated installer homes/npm configuration, pinned Appium/driver versions and checksum-verified Google SDK archives. New installations are activated only after checks pass; failures remove only the new owned installation and retain prior profiles/configuration. Android license acceptance requires a separate flag. No global SDK/Appium upgrades, sudo, Apple sign-in, Xcode license acceptance, VM boot/reset or app-data mutation are performed. Package registry/download availability and third-party package integrity beyond lockfile/integrity checks remain supply-chain dependencies. Hard termination can leave an unreferenced private install/lock; review rather than blindly deleting active toolchains. See [installation](INSTALLATION.md).
+
 MobiLoop exposes policy metadata for every tool. Inspect it with:
 
 ```bash

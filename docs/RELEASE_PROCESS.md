@@ -42,7 +42,7 @@ ghcr.io/enessubass/mobiloop-mcp:v<version>
 
 The GHCR workflow first builds and loads a local candidate, then runs a blocking HIGH/CRITICAL Trivy scan for fixable vulnerabilities before any image push. It publishes that same local image without rebuilding, selects its repository-specific digest, and uploads an SBOM artifact. MCP Registry publication depends on that image job succeeding. Do not bypass failed checks or remove main's required independent review to publish.
 
-NPM publish is not enabled yet.
+NPM publication with OIDC `--provenance` is available through `.github/workflows/publish-npm.yml` (manual `workflow_dispatch` defaults to `dry_run: true`, and release publication verifies version tags and all test/install gates before publishing).
 
 GitHub Pages deploys `docs/` automatically from the reviewed `main` branch through
 `.github/workflows/deploy-pages.yml`.

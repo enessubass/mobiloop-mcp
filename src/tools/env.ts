@@ -66,7 +66,9 @@ export function envTools(): McpTool[] {
           );
         }
         if (target === "all" || target === "flutter") {
-          checks.push(await checkCommand(config, "flutter", ["--version"], true));
+          checks.push(
+            await checkCommand(config, "flutter", ["--version", "--suppress-analytics"], true)
+          );
           checks.push(
             await checkPath("pubspec.yaml", path.join(config.workspaceRoot, "pubspec.yaml"), false)
           );
@@ -309,10 +311,42 @@ async function checkAppiumServer(serverUrl: string): Promise<{ ok: boolean; deta
     const base = new URL(serverUrl);
     const basePath = base.pathname.endsWith("/") ? base.pathname.slice(0, -1) : base.pathname;
     base.pathname = `${basePath}/status`;
-    const response = await fetch(base, { signal: controller.signal });
+    const response = await fetch(base, { signal: controller.signal, redirect: "error" });
     const text = await response.text();
+    if (!response.ok) {
+      return {
+        ok: false,
+        detail: text.slice(0, 300) || `HTTP ${response.status}`
+      };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return {
+        ok: false,
+        detail: `Invalid JSON from /status: ${text.slice(0, 200)}`
+      };
+    }
+    const value =
+      parsed && typeof parsed === "object" && "value" in parsed
+        ? (parsed as { value: unknown }).value
+        : undefined;
+    const isAppiumStatus = Boolean(
+      value &&
+      typeof value === "object" &&
+      ((value as { ready?: unknown }).ready === true ||
+        (typeof (value as { build?: unknown }).build === "object" &&
+          (value as { build?: unknown }).build !== null))
+    );
+    if (!isAppiumStatus) {
+      return {
+        ok: false,
+        detail: `Unexpected /status payload (not an Appium server): ${text.slice(0, 200)}`
+      };
+    }
     return {
-      ok: response.ok,
+      ok: true,
       detail: text.slice(0, 300) || `HTTP ${response.status}`
     };
   } catch (error) {
@@ -367,12 +401,14 @@ async function checkCommand(
   required: boolean
 ): Promise<Check> {
   try {
+    const isFlutter = command === "flutter";
     const result = await runCommand(command, args, {
       cwd: config.workspaceRoot,
       config,
       allowFailure: true,
-      timeoutMs: 10_000,
-      maxOutputBytes: 16_000
+      timeoutMs: isFlutter ? 25_000 : 10_000,
+      maxOutputBytes: 16_000,
+      env: isFlutter ? { FLUTTER_SUPPRESS_ANALYTICS: "true" } : undefined
     });
     const output = `${result.stdout}\n${result.stderr}`
       .trim()
@@ -382,7 +418,7 @@ async function checkCommand(
     return {
       name: `command:${command}`,
       required,
-      ok: result.exitCode === 0 || command === config.emulatorPath,
+      ok: result.exitCode === 0,
       detail: output || `exit ${result.exitCode ?? result.signal}`
     };
   } catch (error) {

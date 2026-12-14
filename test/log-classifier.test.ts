@@ -84,3 +84,64 @@ test("classifyLogcat explains the blocking error instead of an earlier warning",
   assert.match(result.likelyRootCause, /Application crash signature/);
   assert.doesNotMatch(result.likelyRootCause, /Renderer or graphics/);
 });
+
+test("classifyLogcat surfaces environment_missing and external_dependency when no error findings exist", () => {
+  const playServices = classifyLogcat(
+    "W/GooglePlayServicesUtil: Google Play services out of date. Requires 24000000"
+  );
+  assert.equal(playServices.status, "environment_missing");
+  assert.match(playServices.likelyRootCause, /Google Play Services/i);
+
+  const network = classifyLogcat("W/OkHttp: java.net.SocketTimeoutException: timeout");
+  assert.equal(network.status, "external_dependency");
+  assert.match(network.likelyRootCause, /Network or remote service/i);
+});
+
+test("classifyLogcat ignores normal UiAutomator2 and FirebaseAuth info logs", () => {
+  const result = classifyLogcat(
+    [
+      "I/Appium: UiAutomator2 server started on port 8200",
+      "I/ActivityManager: Start proc io.appium.uiautomator2.server",
+      "D/FirebaseAuth: Notifying id token listeners about user"
+    ].join("\n")
+  );
+  assert.equal(result.status, "passed");
+  assert.equal(result.automationFindings.length, 0);
+  assert.equal(result.externalDependencyFindings.length, 0);
+});
+
+test("classifyLogcat detects iOS crashes, WebDriverAgent failures, Flutter, RN, and native Android crashes", () => {
+  for (const line of [
+    "Exception Type: EXC_BAD_ACCESS (SIGSEGV)",
+    "Exception Type: EXC_CRASH (SIGABRT)",
+    "*** Terminating app due to uncaught exception 'NSInvalidArgumentException'",
+    "MyApp/ViewController.swift:42: Fatal error: Unexpectedly found nil",
+    "Exception Codes: 0x8badf00d",
+    "JetsamEvent: reason: per-process-limit",
+    "EXCEPTION CAUGHT BY WIDGETS LIBRARY: FlutterError",
+    "A RenderFlex overflowed by 24 pixels on the right.",
+    "PlatformException(sign_in_failed, error, null)",
+    "MissingPluginException(No implementation found for method)",
+    "Null check operator used on a null value",
+    "E/ReactNativeJS: Invariant Violation: Element type is invalid",
+    "E/AndroidRuntime: Unhandled JS Exception: TypeError",
+    "E/ReactNative: Unable to load script. Make sure you're running Metro",
+    "E/ReactNative: Could not connect to development server.",
+    "E/AndroidRuntime: java.lang.OutOfMemoryError: Failed to allocate",
+    "A/art: JNI DETECTED ERROR IN APPLICATION",
+    "F/DEBUG: Abort message: 'Check failed'",
+    "E/InputDispatcher: Input dispatching timed out (Waiting to send)"
+  ]) {
+    const result = classifyLogcat(line);
+    assert.equal(result.status, "app_bug", line);
+    assert.equal(result.appCrashFindings.length, 1, line);
+  }
+
+  const wda = classifyLogcat("E/XCUITest: WebDriverAgent failed to start on simulator");
+  assert.equal(wda.status, "automation_error");
+  assert.equal(wda.automationFindings.length, 1);
+
+  const authFail = classifyLogcat("W/FirebaseAuth: Sign-in failed: INVALID_LOGIN_CREDENTIALS");
+  assert.equal(authFail.status, "test_data_missing");
+  assert.equal(authFail.externalDependencyFindings.length, 1);
+});

@@ -3,12 +3,16 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { XMLParser } from "fast-xml-parser";
 import { ServerConfig } from "../types.js";
+import { Locator } from "./appium-client.js";
 import { artifactRoot, ensureArtifactsDir, writeArtifactText } from "./artifacts.js";
+import { resolveWorkspacePath, resolveWorkspacePathAllowArtifacts } from "./path-guard.js";
+import { collectProjectStringConstants, extractAstFlow, tokenizeSource } from "./source-ast.js";
 
 export interface FlowAction {
   tool: string;
   args?: Record<string, unknown>;
   description?: string;
+  fallbackLocators?: Locator[];
 }
 
 export interface ScreenSignature {
@@ -28,6 +32,7 @@ export interface FlowCheckpoint {
   order: number;
   signature: ScreenSignature;
   actionToNext?: FlowAction;
+  actionsToNext?: FlowAction[];
   sourcePath?: string;
   screenshotPath?: string;
   createdAt: string;
@@ -47,7 +52,9 @@ export interface FlowRun {
 export interface CodeFlowAnalysis {
   generatedAt: string;
   framework: string;
+  parserMode?: "ast";
   scannedFiles: number;
+  i18nCount: number;
   screens: Array<{ name: string; file: string; line: number; confidence: number }>;
   routes: Array<{ route: string; target?: string; file: string; line: number; confidence: number }>;
   transitions: Array<{
@@ -83,6 +90,7 @@ export interface ReplayPlan {
     order: number;
   };
   alreadyAtTarget: boolean;
+  reason?: string;
   checkpointIds: string[];
   actions: Array<FlowAction & { fromCheckpointId: string; toCheckpointId?: string }>;
 }
@@ -113,8 +121,18 @@ export async function readFlowMemory(config: ServerConfig): Promise<FlowMemory> 
 export async function writeFlowMemory(config: ServerConfig, memory: FlowMemory): Promise<string> {
   const dir = await ensureArtifactsDir(config, "flow");
   const filePath = path.join(dir, "memory.json");
+  const tempPath = path.join(
+    dir,
+    `.memory-${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString("hex")}.tmp`
+  );
   memory.updatedAt = new Date().toISOString();
-  await fs.writeFile(filePath, `${JSON.stringify(memory, null, 2)}\n`, "utf8");
+  try {
+    await fs.writeFile(tempPath, `${JSON.stringify(memory, null, 2)}\n`, "utf8");
+    await fs.rename(tempPath, filePath);
+  } catch (error) {
+    await fs.unlink(tempPath).catch(() => undefined);
+    throw error;
+  }
   return filePath;
 }
 
@@ -150,42 +168,109 @@ export function createScreenSignature(source: string): ScreenSignature {
     clickableTexts: [...clickableTexts].sort()
   };
 
-  function visit(node: unknown): void {
+  function visit(node: unknown, tagName?: string): void {
     if (Array.isArray(node)) {
-      for (const entry of node) visit(entry);
+      for (const entry of node) visit(entry, tagName);
       return;
     }
     if (!node || typeof node !== "object") return;
     const record = node as Record<string, unknown>;
-    const text = firstString(record.text, record.label, record.name);
-    const contentDesc = firstString(record["content-desc"], record.contentDescription);
+    const pkg = firstString(record.package);
+    const nodeType = firstString(record.type) ?? tagName;
+    if (pkg === "com.android.systemui" || nodeType === "XCUIElementTypeStatusBar") {
+      return;
+    }
+
+    const rawText = firstString(record.text, record.label, record.name);
+    const rawContentDesc = firstString(record["content-desc"], record.contentDescription);
     const resourceId = firstString(record["resource-id"], record.resourceId);
-    const className = firstString(record.class, record.className);
+    const className = firstString(record.class, record.className, record.type);
     const clickable = String(record.clickable ?? "").toLowerCase() === "true";
+    const enabledNotFalse = String(record.enabled ?? "true").toLowerCase() !== "false";
+    const accessibleTrue = String(record.accessible ?? "").toLowerCase() === "true";
+    const enabledTrue = String(record.enabled ?? "").toLowerCase() === "true";
+    const isIosInteractive =
+      enabledNotFalse &&
+      Boolean(
+        (nodeType &&
+          /^XCUIElementType(?:Button|Link|Cell|Switch|Tab|SegmentedControl|MenuItem)$/i.test(
+            nodeType
+          )) ||
+        (accessibleTrue && enabledTrue)
+      );
 
-    if (text) addValue(texts, tokens, "text", text);
-    if (contentDesc) addValue(contentDescriptions, tokens, "content", contentDesc);
-    if (resourceId) addValue(resourceIds, tokens, "id", resourceId);
-    if (className) addValue(classes, tokens, "class", className);
-    if (clickable && (text || contentDesc)) clickableTexts.add(text ?? contentDesc ?? "");
+    const text = rawText ? sanitizeVolatileText(rawText) : undefined;
+    const contentDesc = rawContentDesc ? sanitizeVolatileText(rawContentDesc) : undefined;
 
-    for (const value of Object.values(record)) {
-      if (value && typeof value === "object") visit(value);
+    if (text) addValue(texts, tokens, "text", text, true);
+    if (contentDesc) addValue(contentDescriptions, tokens, "content", contentDesc, true);
+    if (resourceId) addValue(resourceIds, tokens, "id", resourceId, true);
+    if (className) addValue(classes, tokens, "class", className, false);
+    if ((clickable || isIosInteractive) && (text || contentDesc)) {
+      const clickableLabel = text ?? contentDesc ?? "";
+      clickableTexts.add(clickableLabel);
+      const normalizedClickable = normalizeValue(clickableLabel);
+      if (normalizedClickable) tokens.add(`clickable:${normalizedClickable}`);
+    }
+
+    for (const [key, value] of Object.entries(record)) {
+      if (value && typeof value === "object") visit(value, key);
     }
   }
 }
 
 export function screenSimilarity(left: ScreenSignature, right: ScreenSignature): number {
-  if (left.hash === right.hash) return 1;
   const leftTokens = new Set(left.tokens);
   const rightTokens = new Set(right.tokens);
   if (leftTokens.size === 0 && rightTokens.size === 0) return 0;
-  let intersection = 0;
+  if (left.hash === right.hash) return 1;
+  let intersectionWeight = 0;
+  let unionWeight = 0;
   for (const token of leftTokens) {
-    if (rightTokens.has(token)) intersection += 1;
+    const weight = tokenWeight(token);
+    unionWeight += weight;
+    if (rightTokens.has(token)) intersectionWeight += weight;
   }
-  const union = new Set([...leftTokens, ...rightTokens]).size;
-  return union === 0 ? 0 : intersection / union;
+  for (const token of rightTokens) {
+    if (!leftTokens.has(token)) {
+      unionWeight += tokenWeight(token);
+    }
+  }
+  return unionWeight === 0 ? 0 : intersectionWeight / unionWeight;
+}
+
+function tokenWeight(token: string): number {
+  if (token.startsWith("class:")) return 0.4;
+  if (token.includes(":word:")) return 1.5;
+  if (token.startsWith("id:") || token.startsWith("clickable:") || token.startsWith("text:")) {
+    return 3.0;
+  }
+  if (token.startsWith("content:")) return 2.5;
+  return 1.0;
+}
+
+function sanitizeVolatileText(value: string): string | undefined {
+  let cleaned = value.trim();
+  if (!cleaned) return undefined;
+  // Strip UUIDs
+  cleaned = cleaned.replace(
+    /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi,
+    " "
+  );
+  // Strip clock times (e.g. 12:34, 09:41 AM, 23:59:59)
+  cleaned = cleaned.replace(/\b\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:am|pm))?\b/gi, " ");
+  // Strip percentages (e.g. 98%, 12.5%)
+  cleaned = cleaned.replace(/(^|\s)[+-]?\d+(?:[.,]\d+)?\s*%(?=\s|$|[,.;:!?)])/g, "$1 ");
+  // Strip currency values (e.g. $12.99, ₺150, €45,50, 150 TL, USD 20)
+  cleaned = cleaned.replace(
+    /(?:[$€£₺¥₹]\s*\d[\d.,]*|\d[\d.,]*\s*[$€£₺¥₹]|(?:USD|EUR|TRY|GBP|TL)\s*\d[\d.,]*|\b\d[\d.,]*\s*(?:USD|EUR|TRY|GBP|TL)\b)/gi,
+    " "
+  );
+  // Strip standalone numbers (e.g. 42, 1,234.56)
+  cleaned = cleaned.replace(/(^|\s)[+-]?\d[\d.,]*(?=\s|$|[,.;:!?)])/g, "$1 ");
+  cleaned = cleaned.replace(/\s+/g, " ").trim();
+  if (!cleaned || !/[\p{L}\p{N}]/u.test(cleaned)) return undefined;
+  return cleaned;
 }
 
 export async function readScreenSource(
@@ -194,7 +279,7 @@ export async function readScreenSource(
 ): Promise<string> {
   if (input.source) return input.source;
   if (!input.sourcePath) throw new Error("source or sourcePath is required");
-  const filePath = resolveReadableWorkspacePath(config, input.sourcePath);
+  const filePath = resolveWorkspacePathAllowArtifacts(config, input.sourcePath);
   const stat = await fs.stat(filePath);
   if (!stat.isFile()) throw new Error("sourcePath must point to a file");
   if (stat.size > 5_000_000) throw new Error("sourcePath is too large");
@@ -210,6 +295,7 @@ export async function upsertCheckpoint(
     order?: number;
     signature: ScreenSignature;
     actionToNext?: FlowAction;
+    actionsToNext?: FlowAction[];
     sourcePath?: string;
     screenshotPath?: string;
   }
@@ -231,6 +317,8 @@ export async function upsertCheckpoint(
     order: input.order ?? existing?.order ?? nextOrder(memory, input.testName),
     signature: input.signature,
     actionToNext: input.actionToNext,
+    actionsToNext:
+      input.actionsToNext && input.actionsToNext.length > 0 ? input.actionsToNext : undefined,
     sourcePath: input.sourcePath,
     screenshotPath: input.screenshotPath,
     createdAt: existing?.createdAt ?? now,
@@ -310,15 +398,39 @@ export function buildReplayPlan(
     .map((id) => memory.checkpoints.find((checkpoint) => checkpoint.id === id))
     .filter((entry): entry is FlowCheckpoint => Boolean(entry));
   const actions = actionCheckpoints.flatMap((checkpoint, index) => {
-    if (!checkpoint.actionToNext) return [];
-    return [
-      {
-        ...checkpoint.actionToNext,
-        fromCheckpointId: checkpoint.id,
-        toCheckpointId: actionCheckpoints[index + 1]?.id ?? pathIds[matchedIndex + index + 1]
-      }
-    ];
+    const stepActions =
+      checkpoint.actionsToNext && checkpoint.actionsToNext.length > 0
+        ? checkpoint.actionsToNext
+        : checkpoint.actionToNext
+          ? [checkpoint.actionToNext]
+          : [];
+    const toCheckpointId = actionCheckpoints[index + 1]?.id ?? pathIds[matchedIndex + index + 1];
+    return stepActions.map((action) => ({
+      ...action,
+      fromCheckpointId: checkpoint.id,
+      toCheckpointId
+    }));
   });
+
+  if (targetIndex < matchedIndex) {
+    return {
+      matched: {
+        checkpointId: best.checkpoint.id,
+        checkpointName: best.checkpoint.name,
+        order: best.checkpoint.order,
+        score: Number(best.score.toFixed(4))
+      },
+      target: {
+        checkpointId: target.id,
+        checkpointName: target.name,
+        order: target.order
+      },
+      alreadyAtTarget: false,
+      reason: "target_behind_current_screen",
+      checkpointIds: [],
+      actions: []
+    };
+  }
 
   return {
     matched: {
@@ -332,26 +444,37 @@ export function buildReplayPlan(
       checkpointName: target.name,
       order: target.order
     },
-    alreadyAtTarget: targetIndex <= matchedIndex,
+    alreadyAtTarget: targetIndex === matchedIndex,
     checkpointIds: pathIds.slice(matchedIndex, targetIndex + 1),
-    actions: targetIndex <= matchedIndex ? [] : actions
+    actions: targetIndex === matchedIndex ? [] : actions
   };
 }
 
 export async function analyzeCodeFlow(
   config: ServerConfig,
-  input: { maxFiles?: number; includeTests?: boolean } = {}
+  input: { maxFiles?: number; includeTests?: boolean; projectDir?: string } = {}
 ): Promise<CodeFlowAnalysis> {
-  const framework = await detectFramework(config.workspaceRoot);
+  const scanRoot = input.projectDir
+    ? resolveWorkspacePath(config, input.projectDir)
+    : config.workspaceRoot;
+  const framework = await detectFramework(scanRoot);
   const maxFiles = Math.max(1, Math.min(input.maxFiles ?? 500, 5000));
   const includeTests = input.includeTests ?? false;
-  const files: string[] = [];
-  await collectSourceFiles(config.workspaceRoot, files, { includeTests, maxFiles });
+  const collected: CollectedFiles = {
+    sourceFiles: [],
+    navXmlFiles: [],
+    i18nFiles: []
+  };
+  await collectSourceFiles(scanRoot, collected, { includeTests, maxFiles });
+
+  const i18nStrings = await loadI18nStrings(collected.i18nFiles);
 
   const analysis: CodeFlowAnalysis = {
     generatedAt: new Date().toISOString(),
     framework,
-    scannedFiles: files.length,
+    parserMode: "ast",
+    scannedFiles: collected.sourceFiles.length + collected.navXmlFiles.length,
+    i18nCount: Object.keys(i18nStrings).length,
     screens: [],
     routes: [],
     transitions: [],
@@ -362,17 +485,62 @@ export async function analyzeCodeFlow(
     ]
   };
 
-  for (const filePath of files) {
-    const relative = path.relative(config.workspaceRoot, filePath);
+  // Pass 1: load source files and collect cross-file string constants
+  const loadedFiles: Array<{
+    relative: string;
+    relativeToScanRoot: string;
+    content: string;
+  }> = [];
+  for (const filePath of collected.sourceFiles) {
     const content = await fs.readFile(filePath, "utf8").catch(() => "");
-    const lines = content.split(/\r?\n/);
-    for (let index = 0; index < lines.length; index += 1) {
-      const line = lines[index];
-      detectScreens(line, relative, index + 1, analysis);
-      detectRoutes(line, relative, index + 1, analysis);
-      detectTransitions(line, relative, index + 1, analysis);
-      detectVisibleTexts(line, relative, index + 1, analysis);
+    if (!content) continue;
+    loadedFiles.push({
+      relative: toPosix(path.relative(config.workspaceRoot, filePath)),
+      relativeToScanRoot: toPosix(path.relative(scanRoot, filePath)),
+      content
+    });
+  }
+
+  const globalSymbols = collectProjectStringConstants(
+    loadedFiles.map((entry) => ({ filePath: entry.relative, content: entry.content }))
+  );
+
+  // Pass 2: syntax-aware, comment-safe AST extraction with cross-file constant resolution
+  for (const entry of loadedFiles) {
+    const ast = extractAstFlow(entry.relative, entry.content, globalSymbols);
+    analysis.screens.push(...ast.screens);
+    analysis.routes.push(...ast.routes);
+    analysis.transitions.push(...ast.transitions);
+    analysis.visibleTexts.push(...ast.visibleTexts);
+
+    const fileScreens = ast.screens.map((screen) => ({ name: screen.name, line: screen.line }));
+    detectExpoRouterFileRoute(
+      entry.content,
+      entry.relative,
+      entry.relativeToScanRoot,
+      analysis,
+      fileScreens
+    );
+
+    if (Object.keys(i18nStrings).length > 0) {
+      for (const ref of ast.i18nReferences) {
+        const resolved = i18nStrings[ref.key]?.trim();
+        if (resolved && resolved.length >= 2 && resolved.length <= 120 && !/[{};]/.test(resolved)) {
+          analysis.visibleTexts.push({
+            text: resolved,
+            file: entry.relative,
+            line: ref.line
+          });
+        }
+      }
     }
+  }
+
+  for (const xmlPath of collected.navXmlFiles) {
+    const relative = toPosix(path.relative(config.workspaceRoot, xmlPath));
+    const content = await fs.readFile(xmlPath, "utf8").catch(() => "");
+    if (!content) continue;
+    detectAndroidNavigationXml(content, relative, analysis, i18nStrings);
   }
 
   analysis.screens = uniqueBy(
@@ -385,7 +553,7 @@ export async function analyzeCodeFlow(
   ).slice(0, 300);
   analysis.transitions = uniqueBy(
     analysis.transitions,
-    (entry) => `${entry.file}:${entry.line}:${entry.to}:${entry.trigger}`
+    (entry) => `${entry.file}:${entry.line}:${entry.from ?? ""}:${entry.to}:${entry.trigger}`
   ).slice(0, 500);
   analysis.visibleTexts = uniqueBy(
     analysis.visibleTexts,
@@ -425,7 +593,9 @@ export function renderCodeFlowAnalysis(analysis: CodeFlowAnalysis): string {
     "",
     `Generated: ${analysis.generatedAt}`,
     `Framework: ${analysis.framework}`,
+    ...(analysis.parserMode ? [`Parser mode: ${analysis.parserMode}`] : []),
     `Scanned files: ${analysis.scannedFiles}`,
+    `Resolved i18n strings: ${analysis.i18nCount ?? 0}`,
     "",
     "## Screens",
     ""
@@ -441,9 +611,8 @@ export function renderCodeFlowAnalysis(analysis: CodeFlowAnalysis): string {
   }
   lines.push("", "## Transitions", "");
   for (const transition of analysis.transitions.slice(0, 150)) {
-    lines.push(
-      `- ${transition.trigger} -> ${transition.to} (${transition.file}:${transition.line})`
-    );
+    const edge = transition.from ? `${transition.from} -> ${transition.to}` : transition.to;
+    lines.push(`- ${edge} [${transition.trigger}] (${transition.file}:${transition.line})`);
   }
   lines.push("", "## Visible Text Candidates", "");
   for (const visibleText of analysis.visibleTexts.slice(0, 150)) {
@@ -495,13 +664,21 @@ function resolveReplayPath(
   return ordered;
 }
 
-function addValue(target: Set<string>, tokens: Set<string>, prefix: string, value: string): void {
+function addValue(
+  target: Set<string>,
+  tokens: Set<string>,
+  prefix: string,
+  value: string,
+  includeWords: boolean
+): void {
   const normalized = normalizeValue(value);
   if (!normalized) return;
   target.add(value.trim());
   tokens.add(`${prefix}:${normalized}`);
-  for (const part of normalized.split(/\s+/).filter(Boolean)) {
-    if (part.length >= 2) tokens.add(`${prefix}:word:${part}`);
+  if (includeWords) {
+    for (const part of normalized.split(/\s+/).filter(Boolean)) {
+      if (part.length >= 2) tokens.add(`${prefix}:word:${part}`);
+    }
   }
 }
 
@@ -537,24 +714,13 @@ function slug(value: string): string {
   );
 }
 
-function resolveReadableWorkspacePath(config: ServerConfig, candidate: string): string {
-  const filePath = path.isAbsolute(candidate)
-    ? candidate
-    : path.resolve(config.workspaceRoot, candidate);
-  const relative = path.relative(config.workspaceRoot, filePath);
-  if (relative.startsWith("..") || path.isAbsolute(relative)) {
-    throw new Error(`Path must stay inside workspaceRoot: ${candidate}`);
-  }
-  return filePath;
-}
-
 async function detectFramework(root: string): Promise<string> {
   const hasPubspec = await exists(path.join(root, "pubspec.yaml"));
   if (hasPubspec) return "flutter";
   const packageJson = await fs.readFile(path.join(root, "package.json"), "utf8").catch(() => "");
-  if (/react-native/.test(packageJson)) return "react-native";
+  if (/(?:react-native|expo-router|"expo")/.test(packageJson)) return "react-native";
   if (await isAndroidProject(root)) return "android";
-  if (await exists(path.join(root, "ios"))) return "ios";
+  if (await isIosProject(root)) return "ios";
   return "unknown";
 }
 
@@ -573,6 +739,13 @@ async function isAndroidProject(root: string): Promise<boolean> {
   return false;
 }
 
+async function isIosProject(root: string): Promise<boolean> {
+  if (await exists(path.join(root, "ios"))) return true;
+  if (await exists(path.join(root, "Package.swift"))) return true;
+  const entries = await fs.readdir(root).catch(() => []);
+  return entries.some((entry) => /\.(?:xcodeproj|xcworkspace)$/.test(entry));
+}
+
 async function exists(filePath: string): Promise<boolean> {
   return fs.access(filePath).then(
     () => true,
@@ -580,167 +753,326 @@ async function exists(filePath: string): Promise<boolean> {
   );
 }
 
+interface CollectedFiles {
+  sourceFiles: string[];
+  navXmlFiles: string[];
+  i18nFiles: string[];
+}
+
 async function collectSourceFiles(
   dir: string,
-  output: string[],
+  output: CollectedFiles,
   options: { includeTests: boolean; maxFiles: number }
 ): Promise<void> {
-  if (output.length >= options.maxFiles) return;
-  const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+  const rawEntries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+  const entries = rawEntries.slice().sort((left, right) => {
+    if (left.name < right.name) return -1;
+    if (left.name > right.name) return 1;
+    return 0;
+  });
+
   for (const entry of entries) {
-    if (output.length >= options.maxFiles) return;
     if (entry.name.startsWith(".") && ![".storybook"].includes(entry.name)) continue;
     const filePath = path.join(dir, entry.name);
+    const posixPath = toPosix(filePath);
     if (entry.isDirectory()) {
       if (
         ["node_modules", "dist", "build", ".dart_tool", ".gradle", "Pods", ".mobiloop"].includes(
           entry.name
         )
-      )
+      ) {
         continue;
+      }
       if (!options.includeTests && ["test", "tests", "__tests__"].includes(entry.name)) continue;
       await collectSourceFiles(filePath, output, options);
-    } else if (entry.isFile() && /\.(dart|kt|java|swift|m|mm|js|jsx|ts|tsx)$/.test(entry.name)) {
-      output.push(filePath);
+    } else if (entry.isFile()) {
+      if (isI18nFile(posixPath, entry.name)) {
+        if (output.i18nFiles.length < 200) output.i18nFiles.push(filePath);
+        continue;
+      }
+      if (/(?:^|\/)res\/navigation\/[^/]+\.xml$/i.test(posixPath)) {
+        if (output.navXmlFiles.length < 200) output.navXmlFiles.push(filePath);
+        continue;
+      }
+      if (
+        output.sourceFiles.length < options.maxFiles &&
+        /\.(dart|kt|java|swift|m|mm|js|jsx|ts|tsx)$/.test(entry.name) &&
+        !/\.(?:g|freezed|gr)\.dart$/i.test(entry.name)
+      ) {
+        output.sourceFiles.push(filePath);
+      }
     }
   }
 }
 
-function detectScreens(
-  line: string,
-  file: string,
-  lineNumber: number,
-  analysis: CodeFlowAnalysis
-): void {
-  const patterns = [
-    /class\s+([A-Z][A-Za-z0-9_]*(?:Screen|Page|View|Route|Flow)?)\s+extends\s+(?:StatelessWidget|StatefulWidget|ConsumerWidget|HookWidget)/,
-    /(?:export\s+)?function\s+([A-Z][A-Za-z0-9_]*(?:Screen|Page|View))\s*\(/,
-    /(?:fun|class)\s+([A-Z][A-Za-z0-9_]*(?:Screen|Activity|Fragment|View))/,
-    /struct\s+([A-Z][A-Za-z0-9_]*(?:View|Screen))\s*:\s*View/,
-    /const\s+([A-Z][A-Za-z0-9_]*(?:Screen|Page|View))\s*[:=]/
-  ];
-  for (const pattern of patterns) {
-    const match = line.match(pattern);
-    if (match?.[1]) {
-      analysis.screens.push({ name: match[1], file, line: lineNumber, confidence: 0.75 });
-    }
-  }
-}
-
-function detectRoutes(
-  line: string,
-  file: string,
-  lineNumber: number,
-  analysis: CodeFlowAnalysis
-): void {
-  const routeMap = line.match(
-    /['"]([^'"]+)['"]\s*:\s*(?:\([^)]*\)\s*=>\s*)?([A-Z][A-Za-z0-9_]*)\s*\(/
-  );
-  if (routeMap?.[1] && routeMap[2] && isLikelyRouteTarget(routeMap[1], routeMap[2], file)) {
-    analysis.routes.push({
-      route: routeMap[1],
-      target: routeMap[2],
-      file,
-      line: lineNumber,
-      confidence: 0.72
-    });
-  }
-  const objectRoute = line.match(
-    /^\s*([A-Z][A-Za-z0-9_]*)\s*:\s*([A-Z][A-Za-z0-9_]*(?:Screen|Page|View))\s*,?\s*$/
-  );
-  if (objectRoute?.[1] && objectRoute[2]) {
-    analysis.routes.push({
-      route: objectRoute[1],
-      target: objectRoute[2],
-      file,
-      line: lineNumber,
-      confidence: 0.66
-    });
-  }
-  const goRoute = line.match(
-    /GoRoute\s*\([^)]*path\s*:\s*['"]([^'"]+)['"][^)]*(?:name\s*:\s*['"]([^'"]+)['"])?/
-  );
-  if (goRoute?.[1]) {
-    analysis.routes.push({
-      route: goRoute[1],
-      target: goRoute[2],
-      file,
-      line: lineNumber,
-      confidence: 0.72
-    });
-  }
-  const rnScreen = line.match(/<Stack\.Screen[^>]*name=['"]([^'"]+)['"][^>]*>/);
-  if (rnScreen?.[1]) {
-    const component = line.match(/component=\{([A-Z][A-Za-z0-9_]*)\}/);
-    analysis.routes.push({
-      route: rnScreen[1],
-      target: component?.[1],
-      file,
-      line: lineNumber,
-      confidence: 0.7
-    });
-  }
-}
-
-function isLikelyRouteTarget(route: string, target: string, file: string): boolean {
-  if (["Color", "TextStyle", "Icon", "EdgeInsets", "BorderRadius"].includes(target)) return false;
-  if (/(Screen|Page|View|Route|Activity|Fragment)$/.test(target)) return true;
-  if (route.startsWith("/") && /(?:router|route|navigation|nav)/i.test(file)) return true;
+function isI18nFile(posixPath: string, fileName: string): boolean {
+  if (/(?:^|\/)res\/values[^/]*\/strings\.xml$/i.test(posixPath)) return true;
+  if (/\.arb$/i.test(fileName)) return true;
+  if (/^Localizable\.strings$/i.test(fileName)) return true;
+  if (/(?:^|\/)(?:locales|i18n)\/.+\.json$/i.test(posixPath)) return true;
   return false;
 }
 
-function detectTransitions(
-  line: string,
+async function loadI18nStrings(i18nFiles: string[]): Promise<Record<string, string>> {
+  const strings: Record<string, string> = {};
+  const sortedFiles = i18nFiles.slice().sort((left, right) => {
+    const score = (filePath: string): number => {
+      const normalized = toPosix(filePath).toLowerCase();
+      if (/\/values\/strings\.xml$/.test(normalized)) return 0;
+      if (/(?:^|\/|_)(?:en|en_us|en-us)\.(?:arb|json)$/.test(normalized)) return 1;
+      if (/\/en\.lproj\/localizable\.strings$/.test(normalized)) return 1;
+      return 2;
+    };
+    const diff = score(left) - score(right);
+    if (diff !== 0) return diff;
+    return left < right ? -1 : left > right ? 1 : 0;
+  });
+
+  for (const filePath of sortedFiles) {
+    const content = await fs.readFile(filePath, "utf8").catch(() => "");
+    if (!content) continue;
+    const lower = toPosix(filePath).toLowerCase();
+    if (lower.endsWith("strings.xml")) {
+      for (const match of content.matchAll(
+        /<string\s+[^>]*name\s*=\s*["']([^"']+)["'][^>]*>([\s\S]{0,500}?)<\/string>/g
+      )) {
+        const key = match[1]?.trim();
+        const value = decodeXmlEntities(match[2] ?? "").trim();
+        if (key && value && !(key in strings)) {
+          strings[key] = value;
+        }
+      }
+    } else if (lower.endsWith(".arb")) {
+      try {
+        const parsed = JSON.parse(content) as Record<string, unknown>;
+        for (const [key, value] of Object.entries(parsed)) {
+          if (key.startsWith("@") || typeof value !== "string") continue;
+          const trimmed = value.trim();
+          if (trimmed && !(key in strings)) strings[key] = trimmed;
+        }
+      } catch {
+        // Ignore malformed ARB file.
+      }
+    } else if (lower.endsWith("localizable.strings")) {
+      const stripped = content.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+      for (const match of stripped.matchAll(/"((?:[^"\\]|\\.)+)"\s*=\s*"((?:[^"\\]|\\.)*)"\s*;/g)) {
+        const key = unescapeQuoted(match[1] ?? "").trim();
+        const value = unescapeQuoted(match[2] ?? "").trim();
+        if (key && value && !(key in strings)) strings[key] = value;
+      }
+    } else if (lower.endsWith(".json")) {
+      try {
+        const parsed = JSON.parse(content) as unknown;
+        flattenLocaleJson(parsed, "", strings);
+      } catch {
+        // Ignore malformed locale JSON.
+      }
+    }
+  }
+  return strings;
+}
+
+function flattenLocaleJson(value: unknown, prefix: string, out: Record<string, string>): void {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return;
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    const fullKey = prefix ? `${prefix}.${key}` : key;
+    if (typeof entry === "string") {
+      const trimmed = entry.trim();
+      if (trimmed) {
+        if (!(fullKey in out)) out[fullKey] = trimmed;
+        if (prefix && !(key in out)) out[key] = trimmed;
+      }
+    } else if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+      flattenLocaleJson(entry, fullKey, out);
+    }
+  }
+}
+
+const XML_ENTITIES: Record<string, string> = {
+  "&amp;": "&",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&apos;": "'"
+};
+
+function decodeXmlEntities(value: string): string {
+  return value
+    .replace(/\\'/g, "'")
+    .replace(/\\"/g, '"')
+    .replace(/&(amp|lt|gt|quot|apos);/g, (entity) => XML_ENTITIES[entity] ?? entity);
+}
+
+function unescapeQuoted(value: string): string {
+  return value.replace(/\\"/g, '"').replace(/\\n/g, " ").replace(/\\\\/g, "\\");
+}
+
+function buildLineIndex(content: string): number[] {
+  const starts = [0];
+  for (let index = 0; index < content.length; index += 1) {
+    if (content.charCodeAt(index) === 10) starts.push(index + 1);
+  }
+  return starts;
+}
+
+function lineNumberAt(lineStarts: number[], offset: number): number {
+  let low = 0;
+  let high = lineStarts.length - 1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if (lineStarts[mid] <= offset) low = mid + 1;
+    else high = mid - 1;
+  }
+  return high + 1;
+}
+
+function detectExpoRouterFileRoute(
+  content: string,
   file: string,
-  lineNumber: number,
-  analysis: CodeFlowAnalysis
+  relativeToScanRoot: string,
+  analysis: CodeFlowAnalysis,
+  fileScreens: Array<{ name: string; line: number }>
 ): void {
-  const patterns: Array<[RegExp, string]> = [
-    [
-      /Navigator\.(?:pushNamed|restorablePushNamed)\s*\([^,]+,\s*['"]([^'"]+)['"]/,
-      "navigator.pushNamed"
-    ],
-    [
-      /Navigator\.push\s*\([^)]*MaterialPageRoute[^)]*builder\s*:\s*\([^)]*\)\s*=>\s*([A-Z][A-Za-z0-9_]*)\s*\(/,
-      "navigator.push"
-    ],
-    [/context\.(?:go|push|replace)\s*\(\s*['"]([^'"]+)['"]/, "go_router"],
-    [/navigation\.navigate\s*\(\s*['"]([^'"]+)['"]/, "react-navigation"],
-    [/startActivity\s*\([^)]*([A-Z][A-Za-z0-9_]*Activity)::class\.java/, "android.startActivity"]
-  ];
-  for (const [pattern, trigger] of patterns) {
-    const match = line.match(pattern);
-    if (match?.[1]) {
-      analysis.transitions.push({
-        to: match[1],
-        trigger,
+  const match = relativeToScanRoot.match(/^(?:src\/)?app\/(.+)\.(?:tsx|jsx)$/);
+  if (!match?.[1]) return;
+  const rawRoutePath = match[1];
+  const segments = rawRoutePath.split("/");
+  const leaf = segments[segments.length - 1];
+  if (!leaf || leaf.startsWith("_") || leaf.startsWith("+")) return;
+
+  let route = `/${rawRoutePath}`;
+  if (route === "/index") {
+    route = "/";
+  } else if (route.endsWith("/index")) {
+    route = route.slice(0, -"/index".length) || "/";
+  }
+
+  const tokens = tokenizeSource(content, path.extname(file));
+  let defaultExport: string | undefined;
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (
+      tokens[i].kind === "ident" &&
+      tokens[i].value === "export" &&
+      tokens[i + 1]?.kind === "ident" &&
+      tokens[i + 1]?.value === "default"
+    ) {
+      if (
+        tokens[i + 2]?.kind === "ident" &&
+        tokens[i + 2]?.value === "function" &&
+        tokens[i + 3]?.kind === "ident" &&
+        /^[A-Z]/.test(tokens[i + 3].value)
+      ) {
+        defaultExport = tokens[i + 3].value;
+        break;
+      }
+      if (tokens[i + 2]?.kind === "ident" && /^[A-Z]/.test(tokens[i + 2].value)) {
+        defaultExport = tokens[i + 2].value;
+        break;
+      }
+    }
+  }
+
+  const derivedName =
+    defaultExport ??
+    `${leaf
+      .replace(/^\[|\]$/g, "")
+      .replace(/(^|[^a-zA-Z0-9]+)([a-zA-Z0-9])/g, (_m, _sep, ch: string) =>
+        ch.toUpperCase()
+      )}Screen`;
+
+  if (!fileScreens.some((screen) => screen.name === derivedName)) {
+    analysis.screens.push({ name: derivedName, file, line: 1, confidence: 0.82 });
+    fileScreens.push({ name: derivedName, line: 1 });
+  }
+  analysis.routes.push({
+    route,
+    target: derivedName,
+    file,
+    line: 1,
+    confidence: 0.88
+  });
+}
+
+function detectAndroidNavigationXml(
+  content: string,
+  file: string,
+  analysis: CodeFlowAnalysis,
+  i18nStrings: Record<string, string>
+): void {
+  const lineStarts = buildLineIndex(content);
+  const idToName = new Map<string, string>();
+  const nodeBlocks: Array<{
+    name: string;
+    id?: string;
+    startOffset: number;
+    endOffset: number;
+    body: string;
+  }> = [];
+
+  for (const match of content.matchAll(
+    /<(fragment|activity|dialog)\b([\s\S]{0,1200}?)(?:\/>|>([\s\S]{0,4000}?)<\/\1>)/g
+  )) {
+    if (match.index === undefined) continue;
+    const attrs = match[2] ?? "";
+    const inner = match[3] ?? "";
+    const id = attrs.match(/android:id\s*=\s*"@\+?id\/([^"]+)"/)?.[1];
+    const fullClass = attrs.match(/android:name\s*=\s*"([^"]+)"/)?.[1];
+    const shortClass = fullClass ? fullClass.split(".").pop() : undefined;
+    const label = attrs.match(/android:label\s*=\s*"([^"]+)"/)?.[1];
+    const screenName = shortClass ?? id;
+    const line = lineNumberAt(lineStarts, match.index);
+
+    if (id && screenName) idToName.set(id, screenName);
+    if (screenName) {
+      analysis.screens.push({ name: screenName, file, line, confidence: 0.85 });
+      analysis.routes.push({
+        route: id ?? screenName,
+        target: shortClass ?? screenName,
         file,
-        line: lineNumber,
-        confidence: 0.68
+        line,
+        confidence: 0.84
+      });
+      nodeBlocks.push({
+        name: screenName,
+        id,
+        startOffset: match.index,
+        endOffset: match.index + match[0].length,
+        body: inner
+      });
+    }
+
+    if (label) {
+      const stringKey = label.match(/^@string\/([A-Za-z0-9_]+)$/)?.[1];
+      const resolvedLabel = stringKey ? i18nStrings[stringKey] : label;
+      if (resolvedLabel && !resolvedLabel.startsWith("@") && resolvedLabel.length >= 2) {
+        analysis.visibleTexts.push({ text: resolvedLabel, file, line });
+      }
+    }
+  }
+
+  for (const block of nodeBlocks) {
+    for (const actionMatch of block.body.matchAll(/<action\b([\s\S]{0,600}?)\/?>/g)) {
+      const actionAttrs = actionMatch[1] ?? "";
+      const destinationId = actionAttrs.match(/app:destination\s*=\s*"@\+?id\/([^"]+)"/)?.[1];
+      if (!destinationId) continue;
+      const actionId = actionAttrs.match(/android:id\s*=\s*"@\+?id\/([^"]+)"/)?.[1];
+      const offsetInFile =
+        block.startOffset +
+        Math.max(0, content.slice(block.startOffset, block.endOffset).indexOf(actionMatch[0]));
+      analysis.transitions.push({
+        from: block.name,
+        to: idToName.get(destinationId) ?? destinationId,
+        trigger: actionId ? `nav_xml:${actionId}` : "nav_xml.action",
+        file,
+        line: lineNumberAt(lineStarts, offsetInFile),
+        confidence: 0.86
       });
     }
   }
 }
 
-function detectVisibleTexts(
-  line: string,
-  file: string,
-  lineNumber: number,
-  analysis: CodeFlowAnalysis
-): void {
-  const patterns = [
-    /Text\s*\(\s*['"]([^'"]{2,80})['"]/g,
-    /(?:title|label|hintText|semanticLabel|contentDescription|accessibilityLabel|placeholder)\s*[:=]\s*['"]([^'"]{2,80})['"]/g,
-    /<Text[^>]*>\s*([^<>{}]{2,80})\s*<\/Text>/g
-  ];
-  for (const pattern of patterns) {
-    for (const match of line.matchAll(pattern)) {
-      const text = match[1]?.trim();
-      if (text && !/[{};]/.test(text)) {
-        analysis.visibleTexts.push({ text, file, line: lineNumber });
-      }
-    }
-  }
+function toPosix(value: string): string {
+  return value.split(path.sep).join("/");
 }
 
 function uniqueBy<T>(items: T[], key: (item: T) => string): T[] {

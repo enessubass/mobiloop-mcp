@@ -16,6 +16,8 @@ export interface McpTool {
 
 export type ToolRiskLevel = "read" | "write" | "device" | "network" | "git" | "dangerous";
 export type SecurityMode = "secure" | "trusted";
+export type ExecutionMode = "interactive" | "ci";
+export type ToolProfile = "all" | "qa" | "android" | "ios" | "security" | "minimal";
 
 export interface ToolPolicy {
   riskLevel: ToolRiskLevel;
@@ -31,6 +33,8 @@ export interface ToolPolicy {
 
 export interface ToolContext {
   config: ServerConfig;
+  signal?: AbortSignal;
+  reportProgress?: (progress: number, total?: number, message?: string) => Promise<void>;
 }
 
 export interface ApprovalPayload {
@@ -38,6 +42,7 @@ export interface ApprovalPayload {
   approvedBy: string;
   reason: string;
   expiresAt?: string;
+  signature?: string;
 }
 
 export interface ServerConfig {
@@ -61,6 +66,8 @@ export interface ServerConfig {
   appiumAllowlist: string[];
   forbiddenPathGlobs: string[];
   toolPolicies: Record<string, Partial<ToolPolicy>>;
+  toolProfile?: ToolProfile;
+  executionMode?: ExecutionMode;
   requireApproval: boolean;
   redactArtifacts: boolean;
 }

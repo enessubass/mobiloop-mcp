@@ -1,6 +1,6 @@
 {
   "name": "mobiloop-mcp",
-  "version": "0.1.0-alpha.15",
+  "version": "0.2.0",
   "description": "Guarded AI mobile Appium testing, security scanning, verification, and fix-retest MCP tools.",
   "mcpName": "io.github.enessubass/mobiloop-mcp",
   "type": "module",
@@ -76,6 +76,7 @@
     "test:device": "npm run build && node scripts/test-mobile-qa-device.mjs",
     "test:ios": "npm run build && node scripts/test-mobile-qa-ios.mjs",
     "test:install": "npm run build && node scripts/test-package-install.mjs",
+    "test:bootstrap": "npm run build && node scripts/test-bootstrap-install.mjs",
     "pack:check": "npm pack --dry-run",
     "prepack": "npm run build",
     "start": "node dist/src/index.js",
@@ -106,13 +107,15 @@
     "fast-xml-parser": "^5.8.0",
     "pixelmatch": "^7.1.0",
     "pngjs": "^7.0.0",
-    "smol-toml": "^1.9.1"
+    "smol-toml": "^1.9.1",
+    "yauzl": "3.4.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/cross-spawn": "^6.0.6",
     "@types/node": "^26.0.1",
     "@types/pngjs": "^6.0.5",
+    "@types/yauzl": "3.4.0",
     "eslint": "^10.6.0",
     "prettier": "^3.9.1",
     "tsx": "^4.22.4",

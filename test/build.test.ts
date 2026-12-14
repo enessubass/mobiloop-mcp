@@ -252,6 +252,11 @@ test("build.build_aab executes Gradle in projectDir, discovers .aab, and emits p
     `#!/bin/sh\nmkdir -p "${path.dirname(bundleOut)}"\necho "fake-aab" > "${bundleOut}"\necho "ran $*"\n`,
     { mode: 0o755 }
   );
+  await fs.writeFile(
+    path.join(androidDir, "gradlew.bat"),
+    `@echo off\r\nif not exist "${path.dirname(bundleOut)}" mkdir "${path.dirname(bundleOut)}"\r\necho fake-aab>"${bundleOut}"\r\necho ran %*\r\n`,
+    "utf8"
+  );
 
   const buildAabTool = buildTools().find((tool) => tool.name === "build.build_aab")!;
   const progressCalls: Array<{ progress: number; total?: number; message?: string }> = [];

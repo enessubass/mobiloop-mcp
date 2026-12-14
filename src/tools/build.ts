@@ -761,7 +761,7 @@ function gradle(root: string, args: string[]): CommandSpec {
     fsSync.existsSync(wrapperPath) && process.platform !== "win32"
       ? "./gradlew"
       : fsSync.existsSync(wrapperPath)
-        ? "gradlew.bat"
+        ? wrapperPath
         : "gradle";
   return { command, args, cwd: root };
 }

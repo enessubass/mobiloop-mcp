@@ -732,6 +732,9 @@ async function executeReplayAction(
     case "appium.go_back":
       await client.back(sessionId);
       return {};
+    case "appium.hide_keyboard":
+      await client.hideKeyboard(sessionId);
+      return {};
     case "appium.wait_for_visible":
     case "appium.assert_visible": {
       const locator = locatorFromActionArgs(args);
@@ -846,6 +849,8 @@ function normalizeActionTool(tool: string): string {
     long_press: "appium.long_press",
     longPress: "appium.long_press",
     back: "appium.go_back",
+    hide_keyboard: "appium.hide_keyboard",
+    hideKeyboard: "appium.hide_keyboard",
     wait_visible: "appium.wait_for_visible"
   };
   return aliases[tool] ?? tool;

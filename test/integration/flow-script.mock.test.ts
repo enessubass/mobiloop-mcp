@@ -736,3 +736,81 @@ test("flow.run_script type action supports css selector and -ios class chain loc
     await mock.close();
   }
 });
+
+test("flow.replay_to_checkpoint executes appium.hide_keyboard actions", async () => {
+  let keyboardHidden = false;
+  const mock = await startMockAppium({
+    respond: (request) => {
+      if (request.method === "GET" && request.path === "/session/s1/source") {
+        const xml = keyboardHidden
+          ? `<hierarchy><node text="Ready Screen" resource-id="ready_root" /></hierarchy>`
+          : `<hierarchy><node text="Form Screen" resource-id="form_root" /></hierarchy>`;
+        return new Response(JSON.stringify({ value: xml }));
+      }
+      if (request.method === "POST" && request.path === "/session/s1/appium/device/hide_keyboard") {
+        keyboardHidden = true;
+        return new Response(JSON.stringify({ value: null }));
+      }
+      if (
+        request.method === "GET" &&
+        request.path === "/session/s1/appium/device/is_keyboard_shown"
+      ) {
+        return new Response(JSON.stringify({ value: !keyboardHidden }));
+      }
+      return undefined;
+    }
+  });
+  const config = await createTestConfig({ appiumServerUrl: mock.serverUrl });
+  try {
+    const recordTool = flowTools().find((entry) => entry.name === "flow.record_checkpoint")!;
+    const runTool = flowTools().find((entry) => entry.name === "flow.record_test_run")!;
+    const replayTool = flowTools().find((entry) => entry.name === "flow.replay_to_checkpoint")!;
+
+    await recordTool.handler(
+      {
+        testName: "keyboard-replay",
+        checkpointId: "cp-form",
+        name: "Form",
+        source: `<hierarchy><node text="Form Screen" resource-id="form_root" /></hierarchy>`,
+        actionsToNext: [{ tool: "appium.hide_keyboard", args: {} }]
+      },
+      { config }
+    );
+    await recordTool.handler(
+      {
+        testName: "keyboard-replay",
+        checkpointId: "cp-ready",
+        name: "Ready",
+        source: `<hierarchy><node text="Ready Screen" resource-id="ready_root" /></hierarchy>`
+      },
+      { config }
+    );
+    await runTool.handler(
+      {
+        testName: "keyboard-replay",
+        status: "passed",
+        checkpointIds: ["cp-form", "cp-ready"]
+      },
+      { config }
+    );
+
+    const result = await replayTool.handler(
+      {
+        sessionId: "s1",
+        testName: "keyboard-replay",
+        targetCheckpointId: "cp-ready",
+        delayMs: 0,
+        verifyCheckpoints: true
+      },
+      { config }
+    );
+    const payload = JSON.parse(
+      result.content.map((entry) => ("text" in entry ? entry.text : "")).join("\n")
+    );
+    assert.equal(keyboardHidden, true);
+    assert.equal(payload.executed.length, 1);
+    assert.equal(payload.verifiedTargetReached, true);
+  } finally {
+    await mock.close();
+  }
+});

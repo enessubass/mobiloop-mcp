@@ -1,6 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.0] - 2026-12-14
+
+### Highlights & Verification
+
+- Expanded the guarded MCP surface from 83 to **122 tools**, backed by 302 automated tests (0 production or dev dependency vulnerabilities via `npm audit`), clean `.tgz` installation verification, Linux Docker container verification, live private Android/iOS bootstrap smoke tests, and live physical Android (Samsung Galaxy A71, Android 13) native Kotlin + Flutter E2E validation.
+- Fixed `flow.replay_to_checkpoint` to support `appium.hide_keyboard`, hardened physical Android `adb shell` deep-link quoting (`&`/`#`) and identifier validation, and aligned CLI/`policy.list_tools` with `MOBILOOP_TOOL_PROFILE` and `MOBILOOP_EXECUTION_MODE`.
+- Cleaned up CI workflows by removing the failing daily self-hosted cron schedule on `android-fixture-e2e.yml`, SHA-pinning its actions, and adding GitHub issue/PR templates.
 
 ### Hardening & Bootstrap
 

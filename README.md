@@ -1,8 +1,13 @@
 # MobiLoop MCP
 
+[![CI](https://github.com/enessubass/mobiloop-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/enessubass/mobiloop-mcp/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/enessubass/mobiloop-mcp/actions/workflows/codeql.yml/badge.svg)](https://github.com/enessubass/mobiloop-mcp/actions/workflows/codeql.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-339933.svg)](package.json)
+
 Guarded MCP servers for agentic mobile build-test-fix loops.
 
-[Documentation site](https://enessubass.github.io/mobiloop-mcp/) | [Installation](docs/INSTALLATION.md) | [Security model](docs/SECURITY.md) | [Tool reference](docs/TOOL_REFERENCE.md)
+[Documentation site](https://enessubass.github.io/mobiloop-mcp/) | [Installation](docs/INSTALLATION.md) | [Security model](docs/SECURITY.md) | [Tool reference](docs/TOOL_REFERENCE.md) | [Roadmap](docs/ROADMAP.md)
 
 ```text
 code change -> build -> install on device -> Appium test -> evidence -> classify -> report

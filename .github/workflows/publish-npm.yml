@@ -10,10 +10,10 @@ on:
         type: boolean
         default: true
       npm_tag:
-        description: Optional npm dist-tag (e.g. alpha, next, latest)
+        description: Optional npm dist-tag (leave empty for auto latest/alpha)
         required: false
         type: string
-        default: alpha
+        default: ""
   release:
     types: [published]
 
@@ -41,7 +41,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 22
+          node-version: 24
           registry-url: "https://registry.npmjs.org"
           cache: npm
 
@@ -89,8 +89,7 @@ jobs:
           set -euo pipefail
 
           if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
-            echo "Error: NPM_TOKEN secret is required for live npm publication." >&2
-            exit 1
+            echo "No NPM_TOKEN secret set; relying on npm Trusted Publishing (GitHub OIDC)."
           fi
 
           pkg_version="$(node -p "require('./package.json').version")"

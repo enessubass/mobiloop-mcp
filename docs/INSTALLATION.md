@@ -2,6 +2,31 @@
 
 MobiLoop runs locally. No marketplace account, model API key, or hosted MobiLoop service is required. Your AI client supplies the reasoning. Android SDK, Xcode, framework SDKs, Appium, and drivers remain host prerequisites; MobiLoop does not bundle a universal emulator.
 
+## Quick Start From npm (Recommended)
+
+Use Node.js 20 or later. Run the MCP server directly with `npx` (published with SLSA `--provenance`):
+
+```json
+{
+  "mcpServers": {
+    "mobiloop": {
+      "command": "npx",
+      "args": ["-y", "mobiloop-mcp"],
+      "env": {
+        "MOBILOOP_WORKSPACE_ROOT": "/absolute/path/to/mobile-app"
+      }
+    }
+  }
+}
+```
+
+Or install globally (`npm install -g mobiloop-mcp`) or invoke the CLI via `npx`:
+
+```bash
+npx -y --package=mobiloop-mcp mobiloop setup --workspace /absolute/path/to/mobile-app --client codex --yes
+npx -y --package=mobiloop-mcp mobiloop doctor --workspace /absolute/path/to/mobile-app --target android
+```
+
 ## Install A Stable Source Checkout
 
 Use Node.js 20 or later and Git. Keep the checkout at a stable path: generated MCP configurations point to its built server and the Node executable used by setup.
@@ -13,7 +38,7 @@ npm ci
 npm run build
 ```
 
-NPM registry publication is not enabled. Do not assume `npx mobiloop-mcp@latest` contains this work. GHCR containers and downloadable package/skill assets are separate release outputs. The source route is recommended for host-side builds and devices. Docker needs deliberate access to host SDKs/Appium; installing a container does not install them.
+Both npm (`mobiloop-mcp`) and GHCR (`ghcr.io/enessubass/mobiloop-mcp`) releases are published alongside GitHub Release package/skill archives. Host execution (via `npx`/npm or a source checkout) is recommended for host-side mobile builds and real/emulated devices. Docker needs deliberate access to host SDKs/Appium; installing a container does not install them.
 
 ## One Setup Command
 

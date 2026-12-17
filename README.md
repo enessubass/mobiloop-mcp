@@ -2,6 +2,9 @@
 
 [![CI](https://github.com/enessubass/mobiloop-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/enessubass/mobiloop-mcp/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/enessubass/mobiloop-mcp/actions/workflows/codeql.yml/badge.svg)](https://github.com/enessubass/mobiloop-mcp/actions/workflows/codeql.yml)
+[![GitHub Release](https://img.shields.io/github/v/release/enessubass/mobiloop-mcp?sort=semver)](https://github.com/enessubass/mobiloop-mcp/releases/latest)
+[![npm version](https://img.shields.io/npm/v/mobiloop-mcp)](https://www.npmjs.com/package/mobiloop-mcp)
+[![npm downloads](https://img.shields.io/npm/dm/mobiloop-mcp)](https://www.npmjs.com/package/mobiloop-mcp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-339933.svg)](package.json)
 
@@ -113,6 +116,38 @@ export PATH="$HOME/Library/Android/sdk/platform-tools:$PATH"
 adb devices -l
 ```
 
+## Quick Start (npm / npx)
+
+Run MobiLoop directly from npm without cloning the repository (published with SLSA `--provenance`):
+
+```json
+{
+  "mcpServers": {
+    "mobiloop": {
+      "command": "npx",
+      "args": ["-y", "mobiloop-mcp"],
+      "env": {
+        "MOBILOOP_WORKSPACE_ROOT": "/absolute/path/to/mobile/app"
+      }
+    }
+  }
+}
+```
+
+Or run the CLI setup and host diagnostics via `npx` (or install globally with `npm install -g mobiloop-mcp`):
+
+```bash
+npx -y --package=mobiloop-mcp mobiloop setup --workspace /absolute/path/to/mobile/app --client codex --yes
+npx -y --package=mobiloop-mcp mobiloop doctor --workspace /absolute/path/to/mobile/app --target android
+```
+
+Streamable HTTP transport via `npx`:
+
+```bash
+MOBILOOP_WORKSPACE_ROOT=/absolute/path/to/mobile/app \
+npx -y --package=mobiloop-mcp mobiloop serve-http --host 127.0.0.1 --port 3333 --profile qa
+```
+
 ## Install From Source
 
 ```bash
@@ -127,7 +162,7 @@ node dist/src/cli.js setup --workspace /absolute/path/to/mobile/app --client cod
 node dist/src/cli.js doctor --workspace /absolute/path/to/mobile/app --target android
 ```
 
-Clients: `codex`, `claude`, `cursor`, `vscode`, `windsurf`, `antigravity`, `generic`. Use `--dry-run` to preview. Default setup preserves other servers, backs up changed files, and does not install SDKs or modify app data. Release publication to npm uses the provenance-attested workflow in [`.github/workflows/publish-npm.yml`](.github/workflows/publish-npm.yml) (`dry_run` enabled by default for manual runs); the commands above run directly from a built checkout.
+Clients: `codex`, `claude`, `cursor`, `vscode`, `windsurf`, `antigravity`, `generic`. Use `--dry-run` to preview. Default setup preserves other servers, backs up changed files, and does not install SDKs or modify app data. Provenance-attested npm releases are published from [`.github/workflows/publish-npm.yml`](.github/workflows/publish-npm.yml) (`https://www.npmjs.com/package/mobiloop-mcp`).
 
 Optional private prerequisite preparation (never global npm/SDK upgrades):
 

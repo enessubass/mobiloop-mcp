@@ -1,3 +1,5 @@
+![MobiLoop MCP — Guarded MCP Platform for AI Mobile QA & AppSec](docs/assets/mobiloop-banner.png)
+
 # MobiLoop MCP
 
 [![CI](https://github.com/enessubass/mobiloop-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/enessubass/mobiloop-mcp/actions/workflows/ci.yml)

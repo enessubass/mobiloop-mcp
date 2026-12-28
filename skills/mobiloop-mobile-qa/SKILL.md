@@ -2,6 +2,7 @@
 name: mobiloop-mobile-qa
 description: Test mobile apps with MobiLoop MCP, collect device evidence, and fix and retest confirmed failures within the user's scope. Use for Flutter, React Native, Android, or iOS QA on an emulator, simulator, or device, including relevant mobile security checks.
 license: MIT
+compatibility: Requires Node.js 20+, a local MobiLoop MCP server (npx -y mobiloop-mcp) or mobiloop CLI, the target platform SDK, and Appium with UiAutomator2/XCUITest.
 metadata:
   author: enessubass
   version: "1.0.0"
@@ -11,7 +12,7 @@ metadata:
 
 Turn the user's mobile testing request into executed scenarios with observable assertions, evidence, and bounded fixes. The agent chooses scenarios and patches; MobiLoop runs guarded tools. Work within the requested app, device, environment, and authorization.
 
-Requires a local MobiLoop MCP connection or installed `mobiloop` CLI, the target platform SDK, and Appium with its platform driver for UI tests. iOS simulator tests require macOS and Xcode.
+Requires a local MobiLoop MCP connection (`npx -y mobiloop-mcp`, https://github.com/enessubass/mobiloop-mcp) or installed `mobiloop` CLI, the target platform SDK, and Appium with its platform driver for UI tests. iOS simulator tests require macOS and Xcode.
 
 ## Establish The Run
 
@@ -19,7 +20,7 @@ Requires a local MobiLoop MCP connection or installed `mobiloop` CLI, the target
 2. Establish the mobile workspace, target platform and device, test goal, available test account/data, and permission to modify code or app state from the user's request. Reuse authorization already given for the same scope. Testing permission does not imply permission to erase app data, use production accounts, publish, or deploy. A request to analyze or generate scenarios alone stops before device actions and code changes.
 3. Run `build.detect_project` and `env.preflight` for the target platform; also check the framework when needed. Use `device.list_devices` or `ios.list_simulators` to select the intended target. Check Appium readiness before UI work. Configure its endpoint on the host; do not supply `serverUrl` overrides in secure mode. Resolve missing SDKs, drivers, or services only when setup is authorized; otherwise report the prerequisite.
 
-   For explicitly authorized prerequisite preparation, preview `mobiloop bootstrap --target android|ios --dry-run`; the opt-in CLI can prepare private tools with `--yes`, or `setup --install-missing` can also update the project client configuration. Separate Android license consent is required for a new SDK; never infer it from general test approval. On failure, retain existing tools/configuration and report blocked dependent scenarios. Xcode/Java/framework SDKs and simulator images remain separate; successful bootstrap is not evidence of device readiness. See the bundled installation guide for exact scope and recovery.
+   For explicitly authorized prerequisite preparation, preview `mobiloop bootstrap --target android|ios --dry-run`; the opt-in CLI can prepare private tools with `--yes`, or `setup --install-missing` can also update the project client configuration. Separate Android license consent is required for a new SDK; never infer it from general test approval. On failure, retain existing tools/configuration and report blocked dependent scenarios. Xcode/Java/framework SDKs and simulator images remain separate; successful bootstrap is not evidence of device readiness. See the installation guide (https://enessubass.github.io/mobiloop-mcp/ or docs/INSTALLATION.md) for exact scope and recovery.
 
 4. Establish the run's limits before execution. Honor lower user/host limits. When unspecified, use at most three fix attempts, five test iterations, and 30 minutes total. Count scenario executions and orchestrator retries toward the test limit, patches toward the fix limit, and all tool execution time toward the runtime limit. Do not restart counters for each scenario. Use a fresh host-configured run ID when available and retain returned artifact paths rather than guessing filenames.
 

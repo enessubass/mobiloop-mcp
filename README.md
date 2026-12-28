@@ -8,6 +8,7 @@
 [![npm version](https://img.shields.io/npm/v/mobiloop-mcp)](https://www.npmjs.com/package/mobiloop-mcp)
 [![npm downloads](https://img.shields.io/npm/dm/mobiloop-mcp)](https://www.npmjs.com/package/mobiloop-mcp)
 [![Glama MCP](https://img.shields.io/badge/MCP-Glama-7c3aed)](https://glama.ai/mcp/servers/enessubass/mobiloop-mcp)
+[![Agensi Skill](https://img.shields.io/badge/Skill-Agensi-2563eb)](https://www.agensi.io/skills/mobiloop-mobile-qa)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-339933.svg)](package.json)
 

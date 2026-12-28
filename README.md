@@ -7,6 +7,7 @@
 [![GitHub Release](https://img.shields.io/github/v/release/enessubass/mobiloop-mcp?sort=semver)](https://github.com/enessubass/mobiloop-mcp/releases/latest)
 [![npm version](https://img.shields.io/npm/v/mobiloop-mcp)](https://www.npmjs.com/package/mobiloop-mcp)
 [![npm downloads](https://img.shields.io/npm/dm/mobiloop-mcp)](https://www.npmjs.com/package/mobiloop-mcp)
+[![Glama MCP](https://img.shields.io/badge/MCP-Glama-7c3aed)](https://glama.ai/mcp/servers/enessubass/mobiloop-mcp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-339933.svg)](package.json)
 
@@ -25,6 +26,12 @@ The name reflects the core contract: mobile work should run through a measurable
 It is built for the workflow where the agent does not just write code. It builds, runs, tests, observes, classifies failures, and hands back evidence. An agent can still use the separate guarded code tools to patch and retest, but that patch step is intentionally outside the default orchestrator.
 
 Today, MobiLoop provides guarded build-test-verify loops and evidence-based failure classification. Fully automated patch-and-retest is intentionally kept outside the default orchestrator until stricter approval, rollback, and review controls are enabled.
+
+## Live Demo
+
+Real guarded MCP loop on Genymotion Android (`Appium 3.6` + `UiAutomator2`) — installs the app, types credentials with automatic secret redaction, taps semantically, verifies XML UI hierarchy, saves an `.mp4` recording, runs live Android runtime OWASP MASVS checks, and exports SARIF 2.1.0:
+
+![MobiLoop MCP live Android Genymotion demo](docs/assets/mobiloop-demo.gif)
 
 ## Highlights
 

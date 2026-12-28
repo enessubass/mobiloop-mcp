@@ -9,6 +9,11 @@ updates:
       time: "09:00"
       timezone: Europe/Istanbul
     open-pull-requests-limit: 5
+    ignore:
+      # typescript-eslint v8 currently requires peer typescript <6.1.0
+      - dependency-name: typescript
+        update-types:
+          - version-update:semver-major
     groups:
       npm-development-dependencies:
         dependency-type: development

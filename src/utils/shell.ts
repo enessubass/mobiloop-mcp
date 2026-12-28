@@ -1,4 +1,4 @@
-import spawn from "cross-spawn";
+import { spawn } from "cross-spawn";
 import { Buffer } from "node:buffer";
 import { ServerConfig } from "../types.js";
 import { redactText } from "./redaction.js";

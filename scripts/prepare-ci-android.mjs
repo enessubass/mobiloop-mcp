@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import spawn from "cross-spawn";
+import { spawnSync } from "cross-spawn";
 import { selectAndroidRuntime } from "./android-ci-runtime.mjs";
 
 if (process.env.CI !== "true") throw new Error("Use only on disposable CI VMs");
@@ -19,7 +19,7 @@ const version = directories.includes("latest")
 const suffix = process.platform === "win32" ? ".bat" : "";
 const sdkTool = (name) => path.join(sdk, "cmdline-tools", version, "bin", `${name}${suffix}`);
 function run(command, args, options = {}) {
-  const result = spawn.sync(command, args, {
+  const result = spawnSync(command, args, {
     cwd: repo,
     stdio: "inherit",
     timeout: 15 * 60_000,
@@ -40,7 +40,7 @@ try {
 run(sdkTool("sdkmanager"), packages);
 const win = process.platform === "win32";
 const check = win
-  ? spawn.sync(path.join(sdk, "emulator", "emulator.exe"), ["-accel-check"], {
+  ? spawnSync(path.join(sdk, "emulator", "emulator.exe"), ["-accel-check"], {
       encoding: "utf8",
       timeout: 10_000
     })

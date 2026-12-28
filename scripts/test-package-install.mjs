@@ -3,12 +3,11 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import spawn from "cross-spawn";
+import { spawnSync } from "cross-spawn";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
-const spawnSync = spawn.sync;
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "mobiloop-package-"));
 const app = path.join(root, "mobile project with spaces");
 const client = new Client({ name: "package-install-smoke", version: "1.0.0" });

@@ -12,6 +12,29 @@
   "version": "0.2.0",
   "packages": [
     {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "mobiloop-mcp",
+      "version": "0.2.0",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "MOBILOOP_WORKSPACE_ROOT",
+          "description": "Absolute path to the mobile project workspace on the host.",
+          "format": "filepath"
+        },
+        {
+          "name": "APPIUM_SERVER_URL",
+          "description": "Appium server URL on the host.",
+          "format": "string",
+          "default": "http://127.0.0.1:4723"
+        }
+      ]
+    },
+    {
       "registryType": "oci",
       "identifier": "ghcr.io/enessubass/mobiloop-mcp:0.2.0",
       "runtimeHint": "docker",

@@ -2,12 +2,11 @@ import fs from "node:fs/promises";
 import { openSync, closeSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import spawn from "cross-spawn";
+import { spawn, spawnSync } from "cross-spawn";
 import { hasReadyAndroidServices } from "./android-ci-runtime.mjs";
 
 if (process.env.CI !== "true")
   throw new Error("This runner is only for disposable CI VMs, never user devices");
-const spawnSync = spawn.sync;
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const sdk = process.env.ANDROID_HOME ?? process.env.ANDROID_SDK_ROOT;
 if (!sdk) throw new Error("Android SDK is required");

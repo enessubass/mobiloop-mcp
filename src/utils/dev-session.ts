@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import type { ChildProcess } from "node:child_process";
-import spawn from "cross-spawn";
+import { spawn } from "cross-spawn";
 import { ServerConfig } from "../types.js";
 import { writeArtifactText } from "./artifacts.js";
 import { redactText } from "./redaction.js";

@@ -15,20 +15,58 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  scope:
+    name: Detect Change Scope
+    runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.detect.outputs.docs_only }}
+      matrix: ${{ steps.detect.outputs.matrix }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Classify changed files
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          FULL_MATRIX='[{"os":"ubuntu-latest","node":20},{"os":"ubuntu-latest","node":26},{"os":"windows-latest","node":22},{"os":"macos-15","node":22}]'
+          DOCS_MATRIX='[{"os":"ubuntu-latest","node":20}]'
+
+          if [ "$EVENT_NAME" != "pull_request" ] || [ -z "$BASE_SHA" ] || [ -z "$HEAD_SHA" ]; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            echo "matrix=$FULL_MATRIX" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          changed="$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}")"
+          if [ -z "$changed" ]; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            echo "matrix=$FULL_MATRIX" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          non_doc="$(printf '%s\n' "$changed" | grep -Ev '^(README\.md|CHANGELOG\.md|CONTRIBUTING\.md|CODE_OF_CONDUCT\.md|SECURITY\.md|LICENSE|docs/.*|skills/.*)$' || true)"
+          if [ -z "$non_doc" ]; then
+            echo "docs_only=true" >> "$GITHUB_OUTPUT"
+            echo "matrix=$DOCS_MATRIX" >> "$GITHUB_OUTPUT"
+          else
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            echo "matrix=$FULL_MATRIX" >> "$GITHUB_OUTPUT"
+          fi
+
   package:
     name: Package (${{ matrix.os }}, Node ${{ matrix.node }})
+    needs: [scope]
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            node: 20
-          - os: ubuntu-latest
-            node: 26
-          - os: windows-latest
-            node: 22
-          - os: macos-15
-            node: 22
+        include: ${{ fromJSON(needs.scope.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
 
@@ -74,6 +112,8 @@ jobs:
 
   docker:
     name: Docker
+    needs: [scope]
+    if: needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -84,11 +124,20 @@ jobs:
   validate:
     name: Validate
     if: always()
-    needs: [package, docker]
+    needs: [scope, package, docker]
     runs-on: ubuntu-latest
     steps:
       - name: Require all platform checks
         env:
+          SCOPE_RESULT: ${{ needs.scope.result }}
+          DOCS_ONLY: ${{ needs.scope.outputs.docs_only }}
           PACKAGE_RESULT: ${{ needs.package.result }}
           DOCKER_RESULT: ${{ needs.docker.result }}
-        run: test "$PACKAGE_RESULT" = success && test "$DOCKER_RESULT" = success
+        run: |
+          test "$SCOPE_RESULT" = success
+          test "$PACKAGE_RESULT" = success
+          if [ "$DOCS_ONLY" = "true" ]; then
+            test "$DOCKER_RESULT" = skipped || test "$DOCKER_RESULT" = success
+          else
+            test "$DOCKER_RESULT" = success
+          fi

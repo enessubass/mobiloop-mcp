@@ -126,9 +126,25 @@ jobs:
       - name: Publish to MCP Registry
         run: |
           version="${GITHUB_REF#refs/tags/v}"
-          jq --arg version "$version" --arg image "${IMAGE_NAME}:${version}" \
-            '.version = $version | .packages[0].identifier = $image' \
-            server.json > server.tmp
+          has_npm="false"
+          if curl --fail --silent --show-error --head "https://registry.npmjs.org/mobiloop-mcp/${version}" >/dev/null 2>&1; then
+            has_npm="true"
+          fi
+          jq --arg version "$version" --arg image "${IMAGE_NAME}:${version}" --argjson has_npm "$has_npm" '
+            .version = $version
+            | .packages |= (
+                map(
+                  if .registryType == "oci" then
+                    .identifier = $image
+                  elif .registryType == "npm" then
+                    .version = $version
+                  else
+                    .
+                  end
+                )
+                | if $has_npm then . else map(select(.registryType != "npm")) end
+              )
+          ' server.json > server.tmp
           mv server.tmp server.json
           ./mcp-publisher publish
 

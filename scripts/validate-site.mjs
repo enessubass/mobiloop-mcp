@@ -53,10 +53,16 @@ if (!html.includes('href="assets/mobiloop-mark.svg"')) {
 if (serverJson.version !== packageJson.version) {
   errors.push("server.json version does not match package.json");
 }
-if (
-  serverJson.packages?.[0]?.identifier !== `ghcr.io/enessubass/mobiloop-mcp:${packageJson.version}`
-) {
+const ociPackage = serverJson.packages?.find((pkg) => pkg.registryType === "oci");
+if (ociPackage?.identifier !== `ghcr.io/enessubass/mobiloop-mcp:${packageJson.version}`) {
   errors.push("server.json OCI image identifier does not match package.json");
+}
+const npmPackage = serverJson.packages?.find((pkg) => pkg.registryType === "npm");
+if (
+  npmPackage &&
+  (npmPackage.identifier !== packageJson.name || npmPackage.version !== packageJson.version)
+) {
+  errors.push("server.json npm package metadata does not match package.json");
 }
 if (!html.includes(`"softwareVersion": "${packageJson.version}"`)) {
   errors.push("docs/index.html JSON-LD does not match package.json version");

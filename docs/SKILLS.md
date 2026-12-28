@@ -1,6 +1,6 @@
 # MobiLoop Mobile QA Skill
 
-The MIT-licensed [mobiloop-mobile-qa](../skills/mobiloop-mobile-qa/SKILL.md) skill teaches an AI coding agent how to plan, execute, classify, fix, and retest mobile scenarios with MobiLoop. It works independently of any marketplace and contains no model service, telemetry, or installer scripts.
+The MIT-licensed [mobiloop-mobile-qa](../skills/mobiloop-mobile-qa/SKILL.md) skill teaches an AI coding agent how to plan, execute, classify, fix, and retest mobile scenarios with MobiLoop. It works independently of any marketplace and contains no model service, telemetry, or installer scripts. It is also listed as a free skill on [Agensi](https://www.agensi.io/skills/mobiloop-mobile-qa).
 
 ## Install
 
